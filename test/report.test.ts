@@ -798,3 +798,48 @@ test('modelMixOf returns a stable worst-first model list', () => {
   assert.deepEqual(modelMixOf({}), [])
   assert.deepEqual(modelMixOf(null), [])
 })
+
+test('an actual old static event builds and renders with normalised new fields', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'skill-eval-old-static-'))
+  try {
+    const store = new EventStore(dir)
+    await store.append({
+      t: 'skill',
+      v: 1,
+      at: Date.now(),
+      sessionId: 's',
+      callId: 'old-load',
+      windowId: 's:old-load',
+      skill: 'scoped-only',
+      ok: true,
+    })
+    await store.append({
+      t: 'static',
+      v: 1,
+      at: Date.now(),
+      skill: 'scoped-only',
+      static: {
+        name: 'scoped-only',
+        description: 'Use when the user asks for the scoped thing with trigger words.',
+        bodyLines: 6,
+        sectionCount: 1,
+        resolved: true,
+        checks: [],
+        score: 84.5,
+        failedChecks: [],
+      },
+    })
+    await store.queue
+    const analyzer = createAnalyzer(fakeCtx(), { dataDir: dir })
+    const entry = await analyzer.buildOne('scoped-only')
+    assert.ok(entry)
+    assert.equal(entry.staticQuality?.score, 84.5)
+    assert.equal(entry.staticQuality?.modality, null)
+    assert.equal(entry.staticQuality?.security, null)
+    assert.equal(entry.security, null)
+    assert.deepEqual(entry.modelMix, [])
+    assert.match(renderSkillMarkdown(entry), /scoped-only/)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

@@ -13,6 +13,7 @@
  */
 import { mulberry32 } from './random.ts'
 import { classifySkillModality, type SkillModality } from './modality.ts'
+import { scanSkillText, type SecurityReport } from './security.ts'
 import type { Interval, Sample, Thresholds, WindowRecord, Weights } from './types.ts'
 
 export const DEFAULT_WEIGHTS = Object.freeze({
@@ -281,6 +282,7 @@ export function staticProfile(
     catalogDescription?: string
     /** Whether the catalog discovery completed (ctx.skills.snapshot().complete). */
     catalogComplete?: boolean
+    security?: SecurityReport | null
   } = {},
 ) {
   if (!summary) return null
@@ -301,6 +303,7 @@ export function staticProfile(
   const invocation = summary.invocation
   const modelInvocable = !invocation || invocation.modelInvocable !== false
   const modality = classifySkillModality({ name: summary.name, content, path: summary.path ?? definition?.path })
+  const security = options.security === undefined ? scanSkillText(content, { name: summary.name }) : options.security
   const view = {
     name: summary.name,
     description: summary.description ?? '',
@@ -342,6 +345,7 @@ export function staticProfile(
     score,
     failedChecks: counted.filter((c) => c.fraction < 1),
     rubricVersion: RUBRIC_VERSION,
+    security,
   }
 }
 

@@ -445,7 +445,7 @@ export function apply(ctx: Host, config: PluginConfig): void {
             skill: { type: 'string', description: 'skill being edited' },
             dimension: {
               type: 'string',
-              enum: ['static', 'reliability', 'effectiveness', 'efficiency', 'mcp', 'lifecycle'],
+              enum: ['static', 'reliability', 'effectiveness', 'efficiency', 'mcp', 'lifecycle', 'security'],
               description: 'which dimension this edit targets (drives the exploration directive)',
             },
             hypothesis: { type: 'string', description: 'what should improve and how it will be measured' },

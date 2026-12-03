@@ -6,6 +6,7 @@ import { buildLoopPlans } from './loop.ts'
 import type { LoopPlans } from './loop.ts'
 import { mcpServers, runsOf, scoreRun, turnLoads, type Run, type RunScore } from './runs.ts'
 import { buildAdvice, buildMcpAdvice, topAdvice } from './advice.ts'
+import { normalizeSecurityReport, type SecurityReport } from './security.ts'
 import { buildValidity } from './validity.ts'
 import { buildSteps, summarizeSteps, type Step } from './steps.ts'
 import { hashSeed } from './random.ts'
@@ -385,6 +386,7 @@ export interface StaticQuality {
   failedChecks?: Array<{ id: string; fraction: number }>
   modality?: 'procedure' | 'advisory' | 'format' | 'unknown' | null
   rubricVersion?: string | null
+  security?: SecurityReport | null
   score?: number | null
   capturedAt?: number
   origin?: string
@@ -502,6 +504,7 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
           ? latest.static.modality
           : null,
       rubricVersion: typeof latest.static.rubricVersion === 'string' ? latest.static.rubricVersion : null,
+      security: normalizeSecurityReport(latest.static.security),
       score: Number.isFinite(Number(latest.static.score)) ? Number(latest.static.score) : null,
       failedChecks,
       capturedAt: latest.at,
@@ -639,6 +642,7 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
         lastAt: group.lastAt,
         stats,
         staticQuality: sp,
+        security: sp?.security ?? null,
         score,
         trend,
         editImpact,

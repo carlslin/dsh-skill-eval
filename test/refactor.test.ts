@@ -24,7 +24,15 @@ import { createRecorder } from '../src/lib/recorder.ts'
 import type { Fn } from './helpers.ts'
 
 test('dimensions leaf module matches the report re-export', () => {
-  assert.deepEqual([...DIMENSIONS].sort(), ['effectiveness', 'efficiency', 'lifecycle', 'mcp', 'reliability', 'static'])
+  assert.deepEqual([...DIMENSIONS].sort(), [
+    'effectiveness',
+    'efficiency',
+    'lifecycle',
+    'mcp',
+    'reliability',
+    'security',
+    'static',
+  ])
   assert.deepEqual(DIMENSIONS_REEXPORT, DIMENSIONS)
 })
 

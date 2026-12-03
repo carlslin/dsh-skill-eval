@@ -9,6 +9,7 @@
 import { bootstrapCallRate, bootstrapRate } from './score.ts'
 import { escapeMdInline } from './html.ts'
 import type { Stats } from './score.ts'
+import type { SecurityFinding, SecurityReport } from './security.ts'
 import type { Advice, Interval, Severity, WindowRecord } from './types.ts'
 
 const SEVERITY_ORDER: Record<Severity, number> = { critical: 0, warning: 1, info: 2 }
@@ -229,6 +230,7 @@ interface StaticInput {
   integrity?: { checked?: number; missing?: string[] } | null
   failedChecks?: Array<{ id: string; fraction: number }>
   modality?: string | null
+  security?: SecurityReport | null
 }
 
 type Gate = { level: 'strong' | 'mean' | 'weak' | 'none'; ci: Interval | null }
@@ -732,6 +734,35 @@ export function buildAdvice({
       evidence: `${stats.loads} recorded load(s), ${minSamples} needed for a stable score`,
       fix: 'Treat the score as provisional; keep the plugin enabled and re-read after more runs.',
     })
+  }
+
+  // One advice item per rule: the board/turn strip key advice rows by item.id,
+  // so one rule firing on three lines must not emit three rows with the same id,
+  // and must not flood topAdvice.
+  if (sp?.security) {
+    const byRule = new Map<string, SecurityFinding[]>()
+    for (const finding of sp.security.findings) {
+      if (finding.severity === 'info') continue
+      byRule.set(finding.id, [...(byRule.get(finding.id) ?? []), finding])
+    }
+    for (const [id, findings] of byRule) {
+      const first = findings[0]
+      out.push({
+        id: 'security-' + id,
+        severity: first.severity,
+        dimension: 'security',
+        title: first.title,
+        evidence:
+          'line ' +
+          findings.map((item) => item.line).join(', ') +
+          ': ' +
+          first.evidence +
+          (findings.length > 1 ? ' (+' + (findings.length - 1) + ' more)' : ''),
+        fix: first.fix,
+        titleZh: first.titleZh,
+        fixZh: first.fixZh,
+      })
+    }
   }
 
   const withZh = out.map(withZhCopy)

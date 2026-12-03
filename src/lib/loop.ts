@@ -176,6 +176,7 @@ export const LOOP_HINT_DIMENSIONS = EDIT_DIMENSIONS
 const DIMENSION_COST: Record<string, number> = {
   static: 1,
   lifecycle: 1,
+  security: 1,
   mcp: 1.5,
   efficiency: 1.5,
   reliability: 2.5,
