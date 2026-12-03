@@ -487,7 +487,10 @@ test('an advisory skill that answers without tools is not dead-load', () => {
     minSamples: 3,
     windows,
   })
-  assert.equal(advice.some((item) => item.id === 'dead-load'), false)
+  assert.equal(
+    advice.some((item) => item.id === 'dead-load'),
+    false,
+  )
 })
 
 test('a critical security finding becomes security-dimension advice', () => {

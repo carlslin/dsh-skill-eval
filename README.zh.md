@@ -34,6 +34,9 @@ _文件_，而上面这些信号只有在 harness 真跑起来时才存在。
 - `dsh-skill-eval-export [--format csv|json] [--out 文件]` —— 导出报告；不加 --out 输出到 stdout
 - `dsh-skill-eval-trigger --cases cases.json` —— 确定性触发审计：用带标注的 prompt 检查技能会不会被选中，输出 accuracy/precision/recall，失败时 exit 1，可直接当 CI 门禁。它是词法匹配，不是 LLM 语义判断。
 - `/skill-eval/board/<版本>` —— 看板：等级、维度条、趋势、证据标签（反馈/产出/审批/压缩/模型）以及最近一次修改的改前/改后分数
+- **静态安全扫描**：词法检查 prompt injection、密钥、外传、危险命令、权限绕过等；
+  critical 会阻断 skill_eval_review，并在报告/卡片上显示。它不执行脚本，
+  也不替代 gitleaks/semgrep。
 - 追加式 JSONL 遥测：`$DSH_HOME/skill-eval/$DSH_PROFILE/events.jsonl`
   （上限 8 MB，写满后丢弃最旧的一半，长期运行也不会无限增长）
 - **技能卡「复制问题」**：把该卡当前的评分、维度、证据和全部问题复制成可直接粘贴的

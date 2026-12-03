@@ -87,7 +87,11 @@ export function buildValidity(report: ValidityInput | null | undefined, options:
   if (mixedModels > 0) {
     canSay.push('model mix recorded for ' + mixedModels + ' skill(s)')
     cannotSay.push(
-      'model-conditional effect: ' + mixedModels + ' skill(s) mix more than one model; per-model estimates need at least ' + minSamples + ' loads per model',
+      'model-conditional effect: ' +
+        mixedModels +
+        ' skill(s) mix more than one model; per-model estimates need at least ' +
+        minSamples +
+        ' loads per model',
     )
   }
   const staleStatic = skills.filter(
@@ -95,11 +99,16 @@ export function buildValidity(report: ValidityInput | null | undefined, options:
   ).length
   if (staleStatic > 0)
     cannotSay.push(
-      staleStatic + ' skill(s) show a static score recorded under an older rubric version; reload the skill to re-score it',
+      staleStatic +
+        ' skill(s) show a static score recorded under an older rubric version; reload the skill to re-score it',
     )
-  cannotSay.push('net benefit vs. not loading the skill: needs an ablation (same task with the skill off) or a randomized comparison')
+  cannotSay.push(
+    'net benefit vs. not loading the skill: needs an ablation (same task with the skill off) or a randomized comparison',
+  )
   cannotSay.push('attribution of a score change to the model vs. the skill: needs a model-era boundary')
-  cannotSay.push('score comparisons across rubric versions: re-baseline after a rubric change instead of comparing the old and new scores')
+  cannotSay.push(
+    'score comparisons across rubric versions: re-baseline after a rubric change instead of comparing the old and new scores',
+  )
   cannotSay.push('before/after effect of an edit: needs the same skill measured across the edit boundary')
   cannotSay.push('token cost of a skill the model did not actually load')
 
@@ -114,10 +123,11 @@ export function buildValidity(report: ValidityInput | null | undefined, options:
   if (skills.length < 3) cannotSayZh.push('技能太少，无法估计排名或跨技能基线')
   if (mixedModels > 0) {
     canSayZh.push(mixedModels + ' 个技能记录了模型组合')
-    cannotSayZh.push('模型条件效果：' + mixedModels + ' 个技能混合了多个模型；每个模型至少需要 ' + minSamples + ' 次加载')
+    cannotSayZh.push(
+      '模型条件效果：' + mixedModels + ' 个技能混合了多个模型；每个模型至少需要 ' + minSamples + ' 次加载',
+    )
   }
-  if (staleStatic > 0)
-    cannotSayZh.push(staleStatic + ' 个技能的静态分来自旧版评分规则；重新加载该技能即可按新规则重算')
+  if (staleStatic > 0) cannotSayZh.push(staleStatic + ' 个技能的静态分来自旧版评分规则；重新加载该技能即可按新规则重算')
   cannotSayZh.push('相对不加载该技能的净收益：需要 ablation（同一任务关掉技能再跑）或随机对照')
   cannotSayZh.push('分数变化归因于模型还是技能：需要模型边界')
   cannotSayZh.push('评分规则版本之间的分数比较：规则变更后要重新建立基线，不要直接比新旧分数')

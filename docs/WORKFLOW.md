@@ -38,6 +38,9 @@
                      只有「区间移动 + token 不变差」才算改好；否则回滚
 ```
 
+改技能前先跑 `skill_eval_report {view:"security"}`；critical 先修，再进
+`skill_eval_review` 和重测。安全 finding 不参与 0-100 分。
+
 ## 三个角色
 
 | 角色            | 做什么                                                           | 不做什么                                     |

@@ -57,7 +57,19 @@ export const REPORT_OUTPUT = {
   },
 }
 
-export const VIEWS = ['summary', 'mcp', 'runs', 'standard', 'loop', 'validity', 'history', 'impact', 'dev', 'turns', 'security']
+export const VIEWS = [
+  'summary',
+  'mcp',
+  'runs',
+  'standard',
+  'loop',
+  'validity',
+  'history',
+  'impact',
+  'dev',
+  'turns',
+  'security',
+]
 
 export interface ReportArgs {
   view?: string
@@ -238,7 +250,11 @@ export async function runReport(
     const report = await analyzer.build()
     const rows = args.skill ? report.skills.filter((entry) => entry.skill === args.skill) : report.skills
     return format === 'json'
-      ? JSON.stringify({ security: rows.map((entry) => ({ skill: entry.skill, security: entry.security ?? null })) }, null, 2)
+      ? JSON.stringify(
+          { security: rows.map((entry) => ({ skill: entry.skill, security: entry.security ?? null })) },
+          null,
+          2,
+        )
       : renderSecurityMarkdown({ skills: rows })
   }
   if (args?.skill) {

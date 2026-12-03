@@ -148,6 +148,32 @@ A rubric change (for example the modality de-bias) can move historical
 scores without any skill edit; compare scores inside one rubric version
 and re-baseline after a change.
 
+### security scan (lexical, review aid)
+
+Every static profile carries a security report produced by
+src/lib/security.ts. The scanner is pure: it reads the loaded SKILL.md body
+(DSH strips the frontmatter before the plugin sees it) and never executes a
+script. Frontmatter rules such as a wildcard allowed-tools only fire when a
+skill_eval_review diff includes the frontmatter. It covers prompt-injection phrases, secrets,
+exfiltration, destructive commands, permission/sandbox bypasses, supply
+chain, path escape and script-danger patterns.
+
+critical findings become critical advice with dimension "security" and are
+shown by skill_eval_report({view:"security"}); they do not change the
+0-100 score. skill_eval_review rejects a diff that introduces a critical
+finding. All finding evidence is secret-redacted before it is persisted,
+including evidence from non-secret rules and normalised old records.
+skill_eval_review reports findings on added unified-diff lines only; removed
+and context lines cannot introduce a finding, but context fences still
+count, so a line added inside an existing code block is scanned as code.
+Input without a diff --git or @@ header is scanned as full body text.
+
+This is a review aid, not a guarantee: "no known pattern matched" means
+exactly that and is shown only for completed scans. Old or unavailable
+reports say "not scanned". Each finding section carries its persisted
+ruleset (SECURITY_RULESET for new scans), and the scanner does not replace
+gitleaks/semgrep for a full repository audit.
+
 ### edit impact (before/after baseline)
 
 Every screened edit (`skill_eval_review`) is an `edit` record with a timestamp.

@@ -416,12 +416,7 @@ export function buildAdvice({
   const abandonGate = gating ? gated(abandonWindows, (w) => (w.toolCalls || 0) === 0, 0.3, 400) : strong
   const modality = sp?.modality ?? 'unknown'
   const advisory = modality === 'advisory' || modality === 'format'
-  if (
-    !advisory &&
-    stats.abandonRate !== null &&
-    stats.abandonRate > 0.3 &&
-    abandonGate.level !== 'none'
-  ) {
+  if (!advisory && stats.abandonRate !== null && stats.abandonRate > 0.3 && abandonGate.level !== 'none') {
     out.push({
       id: 'dead-load',
       severity: abandonGate.level === 'strong' ? 'warning' : 'info',

@@ -11,7 +11,6 @@ import {
   staticProfile,
 } from '../src/lib/score.ts'
 import type { Sample, Tokens, WindowRecord } from '../src/lib/types.ts'
-import { scanSkillText } from '../src/lib/security.ts'
 
 const GOOD_SKILL = {
   name: 'pdf-tools',
@@ -367,7 +366,6 @@ test('aggregate keeps only the last five load error messages', () => {
   assert.equal(stats.loads - stats.loadOk, 10)
 })
 
-
 test('a short advisory skill is not penalised for missing structure', () => {
   const profile = staticProfile(
     {
@@ -426,12 +424,13 @@ test('a long format skill skips disclosure/example but keeps sections', () => {
   )
   assert.ok(profile)
   assert.equal(profile.modality, 'format')
-  const byId = new Map(profile.checks.map((check) => [check.id, check as { skipped?: boolean; fraction: number | null }]))
+  const byId = new Map(
+    profile.checks.map((check) => [check.id, check as { skipped?: boolean; fraction: number | null }]),
+  )
   assert.equal(byId.get('progressive-disclosure')?.skipped, true)
   assert.equal(byId.get('has-example')?.skipped, true)
   assert.notEqual(byId.get('sections')?.skipped, true)
 })
-
 
 test('advisory skills are not punished for zero tool calls', () => {
   const stats = aggregate([

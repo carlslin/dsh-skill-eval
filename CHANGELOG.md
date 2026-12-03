@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.27.0 — evaluation integrity, security scan, token transparency
+
+- **Evaluation integrity.** Skill modality now gates the static structure
+  checks, dead-load and the zero-call efficiency penalty, so a short
+  advisory skill is not pushed to add references/examples it does not need.
+  Reports expose modelMix/mixedModels, and validity now refuses net-benefit
+  and model-conditional claims without the matching evidence.
+- **Security scan.** A pure lexical scanner covers prompt injection,
+  secrets, exfiltration, destructive commands, permission bypass, supply
+  chain and path escape. Critical findings become security advice and block
+  skill_eval_review; skill_eval_report({view:"security"}) lists them.
+  Secret evidence is redacted before persistence.
+- **CI.** GitHub Actions runs format check, lint, typecheck, tests and a
+  production-dependency audit on pnpm.
+- Tests: **388 passing**.
+
 ## 1.26.0 — trigger audit
 
 - **`dsh-skill-eval-trigger`**: a deterministic trigger judge. Give it a cases

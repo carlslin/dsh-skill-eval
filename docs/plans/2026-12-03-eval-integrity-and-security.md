@@ -47,27 +47,27 @@ The first draft was checked against the code and Tasks 1, 2, 3, 5 and the Task 6
 
 Source: Devin's scratch-worktree dry-run and Kimi's plan-consistency review. The log above is combined; this table preserves provenance. "Devin + Kimi" means both raised the same point. This is a coverage record, not a second review.
 
-| Reviewer | Finding | Plan location | Status |
-|---|---|---|---|
-| Devin | Classifier no-op on real skills: bare read/write/edit markers and an mcp__ regex that never matched | Task 1 markers/tests; Review focus 1 | Fixed |
-| Devin | Task 2 tests asserted skipped === false; non-skipped checks carry no skipped key | Task 2 review note/tests | Fixed |
-| Devin | First de-bias left real advisory skills unchanged and inflated procedure/unknown stubs | Task 2 V2 decision | Fixed |
-| Devin | Skipped checks rendered as failures in the per-skill markdown | Task 2 render test/fix | Fixed |
-| Devin | scanSkillDiff bypass: a line added inside an existing fence escaped; a stray + line flipped raw body into diff mode | Task 5 scanSkillDiff/tests; Review focus 3 | Fixed |
-| Devin | Rule false positives/negatives: rm -rf /tmp, process.env, --no-sandbox, sk-proj/sk-ant keys, path-rule redaction | Task 5 rules/tests | Fixed |
-| Devin | Duplicate security advice ids when one rule hit several lines | Task 6 advice dedupe | Fixed |
-| Devin | DSH strips frontmatter, so allowed-tools cannot fire on a recorded profile | Global Constraints; Task 8 docs | Fixed |
-| Devin | A report-level rubricVersion would mislabel recorded old statics | Task 4 profile stamp/validity | Fixed |
-| Devin | CI/gates: npm ci fails on the tracked pnpm lockfile, release:check needs a tarball and live host, client.js is gitignored, CHANGELOG has no Unreleased | Task 8 pnpm/build:pack; Tasks 7/9 git add; Task 8 changelog | Fixed |
-| Devin | API slips: REPORT_PARAMETERS.properties.view.enum, mcp-dependent expectation, modelMix counting unknown | Tasks 4/5/7 | Fixed |
-| Devin + Kimi | Token numbers were estimates; ranges had to be unified to 620-810 default and 500-670 tool-only, protected by a drift test | Task 9 | Fixed |
-| Kimi | Ambiguous non-empty body must be unknown (procedure-like), not advisory; add Chinese and ambiguity fixtures | Global Constraints; Task 1; Review focus 1 | Fixed |
-| Kimi | All security finding evidence must be redacted, including non-secret rules and normalized old records | Global Constraints; Tasks 5/6 | Fixed |
-| Kimi | scanSkillDiff must scan added lines only while context fences still count | Task 5; Global Constraints; Review focus 3 | Fixed |
-| Kimi | Distinguish "not scanned" from "scanned clean"; keep each report's persisted ruleset | Global Constraints; Review focus 7; Tasks 7/8 | Fixed |
-| Kimi | Old-record compatibility test must build a real report from an old event | Global Constraints; Task 6 | Fixed |
-| Kimi | Task 2/4 commits omitted modified files; every task must check the staged file list | Global Constraints; Tasks 2/4/9 commit steps; Review focus 8 | Fixed |
-| Kimi | Prettier rewrites un-fenced snippets; every code snippet must be fenced | Global Constraints; Task 9 format step | Fixed |
+| Reviewer     | Finding                                                                                                                                                | Plan location                                                | Status |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------ | ------ |
+| Devin        | Classifier no-op on real skills: bare read/write/edit markers and an mcp__ regex that never matched                                                    | Task 1 markers/tests; Review focus 1                         | Fixed  |
+| Devin        | Task 2 tests asserted skipped === false; non-skipped checks carry no skipped key                                                                       | Task 2 review note/tests                                     | Fixed  |
+| Devin        | First de-bias left real advisory skills unchanged and inflated procedure/unknown stubs                                                                 | Task 2 V2 decision                                           | Fixed  |
+| Devin        | Skipped checks rendered as failures in the per-skill markdown                                                                                          | Task 2 render test/fix                                       | Fixed  |
+| Devin        | scanSkillDiff bypass: a line added inside an existing fence escaped; a stray + line flipped raw body into diff mode                                    | Task 5 scanSkillDiff/tests; Review focus 3                   | Fixed  |
+| Devin        | Rule false positives/negatives: rm -rf /tmp, process.env, --no-sandbox, sk-proj/sk-ant keys, path-rule redaction                                       | Task 5 rules/tests                                           | Fixed  |
+| Devin        | Duplicate security advice ids when one rule hit several lines                                                                                          | Task 6 advice dedupe                                         | Fixed  |
+| Devin        | DSH strips frontmatter, so allowed-tools cannot fire on a recorded profile                                                                             | Global Constraints; Task 8 docs                              | Fixed  |
+| Devin        | A report-level rubricVersion would mislabel recorded old statics                                                                                       | Task 4 profile stamp/validity                                | Fixed  |
+| Devin        | CI/gates: npm ci fails on the tracked pnpm lockfile, release:check needs a tarball and live host, client.js is gitignored, CHANGELOG has no Unreleased | Task 8 pnpm/build:pack; Tasks 7/9 git add; Task 8 changelog  | Fixed  |
+| Devin        | API slips: REPORT_PARAMETERS.properties.view.enum, mcp-dependent expectation, modelMix counting unknown                                                | Tasks 4/5/7                                                  | Fixed  |
+| Devin + Kimi | Token numbers were estimates; ranges had to be unified to 620-810 default and 500-670 tool-only, protected by a drift test                             | Task 9                                                       | Fixed  |
+| Kimi         | Ambiguous non-empty body must be unknown (procedure-like), not advisory; add Chinese and ambiguity fixtures                                            | Global Constraints; Task 1; Review focus 1                   | Fixed  |
+| Kimi         | All security finding evidence must be redacted, including non-secret rules and normalized old records                                                  | Global Constraints; Tasks 5/6                                | Fixed  |
+| Kimi         | scanSkillDiff must scan added lines only while context fences still count                                                                              | Task 5; Global Constraints; Review focus 3                   | Fixed  |
+| Kimi         | Distinguish "not scanned" from "scanned clean"; keep each report's persisted ruleset                                                                   | Global Constraints; Review focus 7; Tasks 7/8                | Fixed  |
+| Kimi         | Old-record compatibility test must build a real report from an old event                                                                               | Global Constraints; Task 6                                   | Fixed  |
+| Kimi         | Task 2/4 commits omitted modified files; every task must check the staged file list                                                                    | Global Constraints; Tasks 2/4/9 commit steps; Review focus 8 | Fixed  |
+| Kimi         | Prettier rewrites un-fenced snippets; every code snippet must be fenced                                                                                | Global Constraints; Task 9 format step                       | Fixed  |
 
 The five deliberate judgement calls remain in "Not changed" below; they are not open review items.
 
