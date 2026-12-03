@@ -73,3 +73,36 @@ test('the markdown dashboard is readable and cites the ledger', () => {
   assert.match(text, /exploration: 1 skill\(s\) stuck/)
   assert.match(text, /before\/after effect of an edit/)
 })
+
+test('validity refuses net-benefit and model-conditional claims', () => {
+  const report = partial<ValidityInput & Report>({
+    scoring: { minSamples: 3, resamples: 200 },
+    skills: [
+      {
+        skill: 'a',
+        score: { total: 80, ci: { low: 75, high: 85 }, provisional: false },
+        advice: [],
+        modelMix: [
+          { model: 'deepseek/v4', loads: 4 },
+          { model: 'deepseek/flash', loads: 3 },
+        ],
+      },
+    ],
+  })
+  const validity = buildValidity(report)
+  assert.ok(validity.cannotSay.some((line) => /net benefit/.test(line)))
+  assert.ok(validity.cannotSay.some((line) => /model-conditional/.test(line)))
+  assert.ok(validity.cannotSay.some((line) => /model-era/.test(line)))
+  assert.ok(validity.canSay.some((line) => /model mix/.test(line)))
+  assert.ok(validity.cannotSay.some((line) => /rubric version/.test(line)))
+  assert.ok(validity.cannotSayZh.some((line) => /净收益/.test(line)))
+})
+
+test('validity flags static scores recorded under an older rubric', () => {
+  const report = partial<ValidityInput & Report>({
+    scoring: { minSamples: 3, resamples: 200 },
+    skills: [{ skill: 'a', score: { total: 80 }, advice: [], staticQuality: { rubricVersion: null } }],
+  })
+  const validity = buildValidity(report)
+  assert.ok(validity.cannotSay.some((line) => /older rubric/.test(line)))
+})

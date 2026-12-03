@@ -22,6 +22,9 @@ export const DEFAULT_WEIGHTS = Object.freeze({
   efficiency: 0.15,
 })
 
+/** Bump when a scoring rule changes: static profiles and reports carry it so a jump is explainable. */
+export const RUBRIC_VERSION = '2026-12-03.1'
+
 export const DEFAULT_THRESHOLDS = Object.freeze({
   pass: 70,
   good: 80,
@@ -338,6 +341,7 @@ export function staticProfile(
     checks,
     score,
     failedChecks: counted.filter((c) => c.fraction < 1),
+    rubricVersion: RUBRIC_VERSION,
   }
 }
 

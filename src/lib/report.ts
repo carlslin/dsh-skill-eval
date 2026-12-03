@@ -1,5 +1,5 @@
 import { EventStore, resolveDataDir, foldSamples } from './store.ts'
-import { DEFAULT_THRESHOLDS, DEFAULT_WEIGHTS, aggregate, scoreSkill, staticProfile } from './score.ts'
+import { DEFAULT_THRESHOLDS, DEFAULT_WEIGHTS, RUBRIC_VERSION, aggregate, scoreSkill, staticProfile } from './score.ts'
 import { EDIT_DIMENSIONS } from './dimensions.ts'
 import { bootstrapCI, type Interval95 } from './stats.ts'
 import { buildLoopPlans } from './loop.ts'
@@ -342,6 +342,22 @@ export function resolveThresholds(input: unknown): Thresholds {
   return thresholds
 }
 
+export interface ModelMixEntry {
+  model: string
+  loads: number
+}
+
+// stats.models counts closed windows per provider/model (score.ts aggregate), not loads;
+// the field keeps the name `loads` for the UI, but docs must say "windows".
+// aggregate() writes 'unknown' when a window has a model object without ids;
+// it stays in the list but never makes a skill "mixed" on its own.
+export function modelMixOf(models: Record<string, number> | null | undefined): ModelMixEntry[] {
+  return Object.entries(models ?? {})
+    .filter(([model, loads]) => model.length > 0 && Number.isFinite(loads) && loads > 0)
+    .map(([model, loads]) => ({ model, loads }))
+    .sort((a, b) => b.loads - a.loads || a.model.localeCompare(b.model))
+}
+
 /** A static profile, live from the catalog or normalised from a recorded `static` event. */
 export interface StaticQuality {
   name?: string
@@ -368,6 +384,7 @@ export interface StaticQuality {
   }>
   failedChecks?: Array<{ id: string; fraction: number }>
   modality?: 'procedure' | 'advisory' | 'format' | 'unknown' | null
+  rubricVersion?: string | null
   score?: number | null
   capturedAt?: number
   origin?: string
@@ -484,6 +501,7 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
         latest.static.modality === 'unknown'
           ? latest.static.modality
           : null,
+      rubricVersion: typeof latest.static.rubricVersion === 'string' ? latest.static.rubricVersion : null,
       score: Number.isFinite(Number(latest.static.score)) ? Number(latest.static.score) : null,
       failedChecks,
       capturedAt: latest.at,
@@ -608,8 +626,12 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
         horizon: config.editBudgetHorizon ?? 6,
       })
       const exploration = explorationDirective(skillEdits, { window: config.noveltyWindow ?? 2 })
+      const modelMix = modelMixOf(stats.models)
       entries.push({
         skill: group.skill,
+        modelMix,
+        mixedModels: modelMix.filter((item) => item.model !== 'unknown').length > 1,
+        modelCount: modelMix.length,
         adviceBudget,
         exploration,
         source: sp?.source ?? null,
@@ -687,6 +709,7 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
         weightsPercent: percentWeights(weights),
         thresholds,
         minSamples,
+        rubricVersion: RUBRIC_VERSION,
         editBudgetMax: config.editBudgetMax ?? 4,
         customizable: true,
       },

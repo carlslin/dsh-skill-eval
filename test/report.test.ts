@@ -8,6 +8,7 @@ import { renderMcpMarkdown, renderSkillMarkdown } from '../src/lib/render.ts'
 import {
   bootstrapCI,
   createAnalyzer,
+  modelMixOf,
   normalizeWeights,
   percentWeights,
   rankingOf,
@@ -787,4 +788,13 @@ test('skipped static checks are not rendered as failures', () => {
     }),
   )
   assert.doesNotMatch(markdown, /✗ body is sectioned/)
+})
+
+test('modelMixOf returns a stable worst-first model list', () => {
+  assert.deepEqual(modelMixOf({ 'deepseek/flash': 2, 'deepseek/v4': 5 }), [
+    { model: 'deepseek/v4', loads: 5 },
+    { model: 'deepseek/flash', loads: 2 },
+  ])
+  assert.deepEqual(modelMixOf({}), [])
+  assert.deepEqual(modelMixOf(null), [])
 })

@@ -16,6 +16,7 @@
 | A7  | 「它引用的文件存在吗？」     | 同上 → `broken-references`    | 缺失路径清单（critical）                                               | ✅ 1.4.0  |
 | A8  | 「该删掉它吗？」             | 报告 `prune-candidate`        | ≥6 次加载且分数 <60、区间也低 → 删/合并建议                            | ✅ 1.3.0  |
 | A9  | 「把这个问题交给修复 agent」 | 技能卡头部「复制问题」        | 该技能评分/维度/证据 + 当前展示的待修问题，一段独立的 Markdown 任务    | ✅ 1.23.0 |
+| A10 | 「这个 skill 在强模型上会不会更差？」 | /skill-eval <skill> + modelMix | 实际模型组合；混合时明确说不是模型条件估计 | ✅ |
 
 ## B. 跨技能 / 全局
 
@@ -76,6 +77,7 @@
 | G4  | 自动修改技能并提交            | 只给计划与审查，应用与回滚由人/agent 决定       |
 | G5  | 跨机器汇总多份数据            | 单机单 profile 设计；多份数据需自行合并         |
 | G6  | 精确到 token 的账单对账       | usage 归因到窗口，不是财务口径                  |
+| G7  | 判断 skill 的净收益 | 没有任务级 verifier / ablation；只能报执行质量与“不能说”清单 |
 
 ## 场景 → 测试映射
 
@@ -83,6 +85,7 @@
 - A4–A5、C3：`test/history.test.js`
 - A6–A7：`test/score.test.js`、`test/integrity.test.js`
 - A8、B4–B5：`test/advice.test.js`、`test/budget.test.js`、`test/report.test.js`
+- A10：`test/report.test.ts`、`test/validity.test.ts`
 - B2：`test/loop.test.js`
 - B3：`test/validity.test.js`
 - C1–C2：`test/critic.test.js`、`test/plugin.test.js`

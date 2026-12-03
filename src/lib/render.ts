@@ -317,9 +317,13 @@ export function renderSkillMarkdown(entry: SkillEntry): string {
   if (entry.stats.compactions > 0) {
     lines.push(`- context compactions: ${entry.stats.compactions} in ${entry.stats.compactionWindows} window(s)`)
   }
-  const modelKeys = Object.keys(entry.stats.models ?? {})
-  if (modelKeys.length > 0) {
-    lines.push(`- models observed: ${modelKeys.slice(0, 3).join(', ')}`)
+  const modelMix = entry.modelMix ?? []
+  if (modelMix.length > 0) {
+    lines.push(
+      '- model mix: ' +
+        modelMix.map((item) => item.model + '×' + item.loads).join(', ') +
+        (entry.mixedModels ? ' (mixed; score is not model-conditional)' : ''),
+    )
   }
   const presetKeys = Object.keys(entry.stats.presets ?? {})
   if (presetKeys.length > 0) lines.push(`- presets observed: ${presetKeys.slice(0, 3).join(', ')}`)

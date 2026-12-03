@@ -97,14 +97,18 @@ unresolved references) are marked skipped and dropped from both earned and
 total weight, so the static score is always a percentage of what was checkable.
 Description checks use the **catalog-rendered** description (whitespace-normalized,
 capped at the catalog limit), not the raw frontmatter; `whenToUse` is not
-rendered in the DSH catalog and is therefore no longer scored.
+rendered in the DSH catalog and is therefore no longer scored. A modality
+classifier (src/lib/modality.ts) marks a skill procedure/advisory/format/unknown;
+advisory and format skills skip progressive-disclosure and has-example, skip
+sections under 40 body lines, and need only a non-empty body for body-present.
+Unknown is scored like procedure.
 
 | check                  | weight | rule                                                    |
 | ---------------------- | ------ | ------------------------------------------------------- |
 | desc-length            | 12     | rendered description length within the useful band      |
 | desc-trigger           | 12     | rendered description says _when_ to use the skill       |
 | catalog-truncated      | 6      | description fits the model catalog cap                  |
-| body-present           | 10     | SKILL.md body resolves and is non-trivial               |
+| body-present           | 10     | ≥ 15 lines (≥ 5 = half); advisory/format: non-empty     |
 | body-compact           | 18     | ≤ 500 body lines (`1 − (lines − 500)/1000` beyond that) |
 | sections               | 10     | ≥ 2 `##` headings                                       |
 | progressive-disclosure | 15     | delegates to `references/`, `scripts/` or `assets/`     |
@@ -119,12 +123,30 @@ rendered in the DSH catalog and is therefore no longer scored.
 ```
 reliability   = 100 · loadOkRate · (0.6 + 0.4 · (1 − min(1, 2·errRate)))
 effectiveness = 100 − (feedbackTotal > 0 ? 50·negativeRate : 45·correctionRate)
-                  − 25·abandonRate − 20·siblingRate − 10·errRate + 8·outcomeRate
-efficiency    = 100 − (avgCalls > 8 ? min(40, (avgCalls−8)·6) : 0) − (avgCalls < 1 ? 15 : 0)
+                  − 25·abandonRate (procedure/unknown only) − 20·siblingRate − 10·errRate + 8·outcomeRate
+efficiency    = 100 − (avgCalls > 8 ? min(40, (avgCalls−8)·6) : 0) − (avgCalls < 1 and procedure/unknown ? 15 : 0)
                      − (p50LoadMs > 2000 ? min(30, (p50LoadMs−2000)/100) : 0)
                      − (tokensPerLoad > budget ? min(35, (tokensPerLoad−budget)/budget·30) : 0)
                      − min(20, compactionPerLoad·10)
 ```
+
+### net benefit and model mix
+
+The score answers “how did the skill execute after it was loaded?”, not “was the
+skill worth loading?”. A skill can score high and still be net-negative; proving
+net benefit needs an ablation (same task with the skill off) or a randomized
+comparison. Until that data exists, validity lists it under “Cannot say yet”.
+
+modelMix counts the actual provider/model windows behind a skill. A mixed score
+is a mixture, not a model-conditional estimate; per-model estimates need at
+least minSamples loads for that model.
+
+### rubric version
+
+score.ts exports RUBRIC_VERSION and every report carries it under scoring.
+A rubric change (for example the modality de-bias) can move historical
+scores without any skill edit; compare scores inside one rubric version
+and re-baseline after a change.
 
 ### edit impact (before/after baseline)
 

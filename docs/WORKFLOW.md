@@ -106,4 +106,6 @@ dsh-skill-eval-accept            # 自检（自动发现 GUI 端口）
 - 子 agent 的窗口不计入 abandon 判定
 - 只能看到模型可调用（model-invocable）的技能
 - 静态检查读不到原始 frontmatter、也不执行技能脚本
+- 分数不是净收益；没有 ablation 就不能说“这个 skill 值得留”
+- 跨模型的分数是混合估计；模型升级后要重新建立基线
 - 样本量小（当前 4 个技能 / 十余次加载），所有结论都带样本数与区间

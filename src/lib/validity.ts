@@ -6,6 +6,7 @@
  * report and ledger actually contain — no extrapolation, no invented metrics.
  */
 
+import { RUBRIC_VERSION } from './score.ts'
 import type { Advice, Severity } from './types.ts'
 
 /** The report fields validity reads; kept structural so report.ts can call it while it is still building. */
@@ -14,6 +15,8 @@ export interface ValidityInput {
     score?: { ci?: unknown; provisional?: boolean } | null
     advice?: Advice[]
     exploration?: unknown
+    modelMix?: Array<{ model?: string; loads?: number }> | null
+    staticQuality?: { rubricVersion?: string | null } | null
   } | null>
   edits?: Array<{ verdict?: string; dimension?: unknown; hypothesis?: unknown } | null>
   scoring?: { minSamples?: number; resamples?: number | null } | null
@@ -80,6 +83,23 @@ export function buildValidity(report: ValidityInput | null | undefined, options:
     )
   }
   if (skills.length < 3) cannotSay.push('too few skills to estimate a ranking or a cross-skill baseline')
+  const mixedModels = skills.filter((entry) => (entry?.modelMix?.length ?? 0) > 1).length
+  if (mixedModels > 0) {
+    canSay.push('model mix recorded for ' + mixedModels + ' skill(s)')
+    cannotSay.push(
+      'model-conditional effect: ' + mixedModels + ' skill(s) mix more than one model; per-model estimates need at least ' + minSamples + ' loads per model',
+    )
+  }
+  const staleStatic = skills.filter(
+    (entry) => entry?.staticQuality && entry.staticQuality.rubricVersion !== RUBRIC_VERSION,
+  ).length
+  if (staleStatic > 0)
+    cannotSay.push(
+      staleStatic + ' skill(s) show a static score recorded under an older rubric version; reload the skill to re-score it',
+    )
+  cannotSay.push('net benefit vs. not loading the skill: needs an ablation (same task with the skill off) or a randomized comparison')
+  cannotSay.push('attribution of a score change to the model vs. the skill: needs a model-era boundary')
+  cannotSay.push('score comparisons across rubric versions: re-baseline after a rubric change instead of comparing the old and new scores')
   cannotSay.push('before/after effect of an edit: needs the same skill measured across the edit boundary')
   cannotSay.push('token cost of a skill the model did not actually load')
 
@@ -92,6 +112,15 @@ export function buildValidity(report: ValidityInput | null | undefined, options:
   if (withCI < skills.length)
     cannotSayZh.push(`${skills.length - withCI} 个技能还没有区间（样本 < ${minSamples}），分数是临时值`)
   if (skills.length < 3) cannotSayZh.push('技能太少，无法估计排名或跨技能基线')
+  if (mixedModels > 0) {
+    canSayZh.push(mixedModels + ' 个技能记录了模型组合')
+    cannotSayZh.push('模型条件效果：' + mixedModels + ' 个技能混合了多个模型；每个模型至少需要 ' + minSamples + ' 次加载')
+  }
+  if (staleStatic > 0)
+    cannotSayZh.push(staleStatic + ' 个技能的静态分来自旧版评分规则；重新加载该技能即可按新规则重算')
+  cannotSayZh.push('相对不加载该技能的净收益：需要 ablation（同一任务关掉技能再跑）或随机对照')
+  cannotSayZh.push('分数变化归因于模型还是技能：需要模型边界')
+  cannotSayZh.push('评分规则版本之间的分数比较：规则变更后要重新建立基线，不要直接比新旧分数')
   cannotSayZh.push('改动前后的效果：需要在改动边界两侧对同一技能测量')
   cannotSayZh.push('模型并未真正加载的技能其 token 成本')
 
