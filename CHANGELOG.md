@@ -19,7 +19,7 @@
   (~620-810 by default), and tokensPerLoad is gross (includes the plugin's own overhead and report
   output). Added the zero fixed-cost mode and the result-strip/board = 0
   distinction.
-- Tests: **391 passing**.
+- Tests: **398 passing**.
 
 ## 1.26.0 — trigger audit
 
