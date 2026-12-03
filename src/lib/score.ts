@@ -12,6 +12,7 @@
  * telemetry that those static-first tools cannot observe.
  */
 import { mulberry32 } from './random.ts'
+import { classifySkillModality, type SkillModality } from './modality.ts'
 import type { Interval, Sample, Thresholds, WindowRecord, Weights } from './types.ts'
 
 export const DEFAULT_WEIGHTS = Object.freeze({
@@ -118,6 +119,7 @@ interface StaticView {
   bodyLines: number
   sectionCount: number
   integrity: Integrity | null
+  modality: SkillModality
 }
 
 export interface Integrity {
@@ -136,6 +138,8 @@ export interface SkillSummary {
   resourceBase?: { kind?: string; path?: string } | string | null
   invocation?: { modelInvocable?: boolean; userInvocable?: boolean } | null
 }
+
+const exempt = (s: StaticView) => s.modality === 'advisory' || s.modality === 'format'
 
 const STATIC_CHECKS: Array<{ id: string; weight: number; label: string; evaluate: (s: StaticView) => number | null }> =
   [
@@ -175,6 +179,8 @@ const STATIC_CHECKS: Array<{ id: string; weight: number; label: string; evaluate
       label: 'body is substantive',
       evaluate: (s) => {
         const n = s.bodyLines ?? 0
+        // A concise advisory/format body is complete when it exists; procedures still need substance.
+        if (exempt(s)) return n > 0 ? 1 : 0
         if (n >= 15) return 1
         if (n >= 5) return 0.5
         return 0
@@ -196,6 +202,7 @@ const STATIC_CHECKS: Array<{ id: string; weight: number; label: string; evaluate
       weight: 10,
       label: 'body is sectioned',
       evaluate: (s) => {
+        if (exempt(s) && s.bodyLines < 40) return null
         const n = s.sectionCount ?? 0
         if (n >= 2) return 1
         if (n === 1) return 0.5
@@ -207,7 +214,11 @@ const STATIC_CHECKS: Array<{ id: string; weight: number; label: string; evaluate
       weight: 15,
       label: 'delegates detail to references/ or scripts/',
       evaluate: (s) =>
-        /references\/|scripts\/|assets\/|##\s*(Reference|References|参考|参考资料)/i.test(s.content ?? '') ? 1 : 0,
+        exempt(s)
+          ? null
+          : /references\/|scripts\/|assets\/|##\s*(Reference|References|参考|参考资料)/i.test(s.content ?? '')
+            ? 1
+            : 0,
     },
     {
       id: 'no-placeholder',
@@ -219,7 +230,7 @@ const STATIC_CHECKS: Array<{ id: string; weight: number; label: string; evaluate
       id: 'has-example',
       weight: 5,
       label: 'contains a usage example',
-      evaluate: (s) => (((s.content ?? '').match(/```/g)?.length ?? 0) >= 2 ? 1 : 0),
+      evaluate: (s) => (exempt(s) ? null : ((s.content ?? '').match(/```/g)?.length ?? 0) >= 2 ? 1 : 0),
     },
     {
       id: 'anti-trigger',
@@ -286,6 +297,7 @@ export function staticProfile(
       : rawDescription.length > 500
   const invocation = summary.invocation
   const modelInvocable = !invocation || invocation.modelInvocable !== false
+  const modality = classifySkillModality({ name: summary.name, content, path: summary.path ?? definition?.path })
   const view = {
     name: summary.name,
     description: summary.description ?? '',
@@ -302,6 +314,7 @@ export function staticProfile(
     path: summary.path ?? definition?.path ?? null,
     resolved: content.length > 0,
     integrity: options.integrity ?? null,
+    modality,
   }
   const raw = STATIC_CHECKS.map((c) => {
     const evaluated = c.evaluate(view)

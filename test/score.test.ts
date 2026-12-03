@@ -365,3 +365,68 @@ test('aggregate keeps only the last five load error messages', () => {
   assert.equal(stats.loadErrors.length, 5)
   assert.equal(stats.loads - stats.loadOk, 10)
 })
+
+
+test('a short advisory skill is not penalised for missing structure', () => {
+  const profile = staticProfile(
+    {
+      name: 'short-advisory',
+      description: 'Use when reviewing a small diff. Do not use for new features or large refactors.',
+    },
+    {
+      content:
+        'Use when reviewing a small diff.\n\n## Rules\n- Read the diff before commenting.\n- Report only findings that change the decision.',
+    },
+  )
+  assert.ok(profile)
+  assert.equal(profile.modality, 'advisory')
+  const byId = new Map(profile.checks.map((check) => [check.id, check]))
+  assert.equal(byId.get('body-present')?.points, 10)
+  assert.equal((byId.get('sections') as { skipped?: boolean } | undefined)?.skipped, true)
+  assert.equal((byId.get('progressive-disclosure') as { skipped?: boolean } | undefined)?.skipped, true)
+  assert.equal((byId.get('has-example') as { skipped?: boolean } | undefined)?.skipped, true)
+  assert.ok((profile.score ?? 0) > 70, 'expected a short well-described skill to clear 70')
+})
+
+test('a procedure skill still gets the structure checks', () => {
+  const profile = staticProfile(
+    {
+      name: 'deploy',
+      description: 'Use when deploying the service. Do not use for local tests.',
+    },
+    {
+      content:
+        'Run the command with bash.\n\n## Steps\n1. Run scripts/deploy.sh\n2. Verify the output\n' + 'x\n'.repeat(60),
+    },
+  )
+  assert.ok(profile)
+  assert.equal(profile.modality, 'procedure')
+  const byId = new Map(profile.checks.map((check) => [check.id, check]))
+  assert.notEqual((byId.get('sections') as { skipped?: boolean } | undefined)?.skipped, true)
+  assert.equal(byId.get('progressive-disclosure')?.fraction, 1)
+})
+
+test('unknown modality keeps procedure structure checks', () => {
+  const profile = staticProfile(
+    { name: 'ambiguous', description: 'Use when work needs focus. Do not use for unrelated tasks.' },
+    { content: 'Keep the work focused.' },
+  )
+  assert.ok(profile)
+  assert.equal(profile.modality, 'unknown')
+  const sections = profile.checks.find((check) => check.id === 'sections')
+  assert.notEqual((sections as { skipped?: boolean } | undefined)?.skipped, true)
+  assert.equal(profile.checks.find((check) => check.id === 'body-present')?.fraction, 0)
+})
+
+test('a long format skill skips disclosure/example but keeps sections', () => {
+  const profile = staticProfile(
+    { name: 'terse-commit', description: 'Use when writing commit messages. Do not use for PR descriptions.' },
+    { content: 'Write commit messages in a terse output style.\n' + '- keep it short\n'.repeat(45) },
+  )
+  assert.ok(profile)
+  assert.equal(profile.modality, 'format')
+  const byId = new Map(profile.checks.map((check) => [check.id, check as { skipped?: boolean; fraction: number | null }]))
+  assert.equal(byId.get('progressive-disclosure')?.skipped, true)
+  assert.equal(byId.get('has-example')?.skipped, true)
+  assert.notEqual(byId.get('sections')?.skipped, true)
+})

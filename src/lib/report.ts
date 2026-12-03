@@ -367,6 +367,7 @@ export interface StaticQuality {
     skipped?: boolean
   }>
   failedChecks?: Array<{ id: string; fraction: number }>
+  modality?: 'procedure' | 'advisory' | 'format' | 'unknown' | null
   score?: number | null
   capturedAt?: number
   origin?: string
@@ -434,15 +435,20 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
     }
     const check = (entry: Host) =>
       entry && typeof entry === 'object'
-        ? { ...entry, fraction: num(entry.fraction), points: num(entry.points), weight: num(entry.weight) }
+        ? {
+            ...entry,
+            fraction: entry.fraction === null && entry.skipped === true ? null : num(entry.fraction),
+            points: num(entry.points),
+            weight: num(entry.weight),
+          }
         : null
-    type Check = { id: string; label?: string; fraction: number; points: number; weight: number }
+    type Check = { id: string; label?: string; fraction: number | null; points: number; weight: number }
     const isCheck = (entry: Check | null): entry is Check => Boolean(entry)
     const checks = (Array.isArray(latest.static.checks) ? latest.static.checks : []).map(check).filter(isCheck)
     const failedChecks = (
       Array.isArray(latest.static.failedChecks)
         ? latest.static.failedChecks
-        : checks.filter((c: Check) => c.fraction < 1)
+        : checks.filter((c: Check) => c.fraction !== null && c.fraction < 1)
     )
       .map(check)
       .filter(isCheck)
@@ -471,6 +477,13 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
       resolved: latest.static.resolved === true,
       integrity,
       checks,
+      modality:
+        latest.static.modality === 'procedure' ||
+        latest.static.modality === 'advisory' ||
+        latest.static.modality === 'format' ||
+        latest.static.modality === 'unknown'
+          ? latest.static.modality
+          : null,
       score: Number.isFinite(Number(latest.static.score)) ? Number(latest.static.score) : null,
       failedChecks,
       capturedAt: latest.at,

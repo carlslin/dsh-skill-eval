@@ -361,7 +361,7 @@ export function renderSkillMarkdown(entry: SkillEntry): string {
       `### authoring (static ${fmt(entry.staticQuality.score)}/100, ${entry.staticQuality.bodyLines} body lines, ${entry.staticQuality.source ?? 'unknown source'})`,
     )
     for (const c of entry.staticQuality.checks ?? []) {
-      if ((c.fraction ?? 0) >= 1) continue
+      if (c.skipped || (c.fraction ?? 0) >= 1) continue
       lines.push(`- ✗ ${c.label} (${c.points}/${c.weight})`)
     }
   }

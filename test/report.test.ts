@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { EventStore } from '../src/lib/store.ts'
-import { renderMcpMarkdown } from '../src/lib/render.ts'
+import { renderMcpMarkdown, renderSkillMarkdown } from '../src/lib/render.ts'
 import {
   bootstrapCI,
   createAnalyzer,
@@ -770,4 +770,21 @@ test('report steps include every step shown in the recent stepTurns window', asy
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+test('skipped static checks are not rendered as failures', () => {
+  const markdown = renderSkillMarkdown(
+    partial<Parameters<typeof renderSkillMarkdown>[0]>({
+      skill: 's',
+      score: { total: 90, dimensions: {}, samples: 0 },
+      stats: { loads: 0, closed: 0, open: 0, models: {}, presets: {}, outcomes: {}, approvals: {}, feedback: {} },
+      staticQuality: {
+        score: 100,
+        bodyLines: 5,
+        checks: [{ id: 'sections', label: 'body is sectioned', weight: 10, fraction: null, points: 0, skipped: true }],
+      },
+      advice: [],
+    }),
+  )
+  assert.doesNotMatch(markdown, /✗ body is sectioned/)
 })
