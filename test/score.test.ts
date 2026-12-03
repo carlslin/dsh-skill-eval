@@ -430,3 +430,22 @@ test('a long format skill skips disclosure/example but keeps sections', () => {
   assert.equal(byId.get('has-example')?.skipped, true)
   assert.notEqual(byId.get('sections')?.skipped, true)
 })
+
+
+test('advisory skills are not punished for zero tool calls', () => {
+  const stats = aggregate([
+    { ok: true, window: { toolCalls: 0, errors: 0, corrections: [], otherSkills: [], outcomes: {} } },
+  ])
+  const score = scoreSkill({ stats, static: { score: 80, modality: 'advisory' } })
+  assert.equal(score.dimensions.effectiveness, 100)
+  assert.equal(score.dimensions.efficiency, 100)
+})
+
+test('procedure skills still get the zero-call penalty', () => {
+  const stats = aggregate([
+    { ok: true, window: { toolCalls: 0, errors: 0, corrections: [], otherSkills: [], outcomes: {} } },
+  ])
+  const score = scoreSkill({ stats, static: { score: 80, modality: 'procedure' } })
+  assert.equal(score.dimensions.efficiency, 85)
+  assert.ok((score.dimensions.effectiveness ?? 0) <= 75)
+})

@@ -469,3 +469,22 @@ test('the dead-load gate resamples the same root windows the rate is judged on',
   const rule = byId(advice, 'dead-load')
   assert.ok(rule === undefined || rule.severity !== 'warning')
 })
+
+test('an advisory skill that answers without tools is not dead-load', () => {
+  const windows = [
+    { toolCalls: 0, origin: null },
+    { toolCalls: 0, origin: null },
+  ]
+  const samples = windows.map((w) =>
+    sample({ window: { errors: 0, errorNames: [], corrections: [], otherSkills: [], turnEnded: true, ...w } }),
+  )
+  const stats = aggregate(samples)
+  const advice = buildAdvice({
+    stats,
+    static: { modality: 'advisory' },
+    score: { dimensions: {} },
+    minSamples: 3,
+    windows,
+  })
+  assert.equal(advice.some((item) => item.id === 'dead-load'), false)
+})

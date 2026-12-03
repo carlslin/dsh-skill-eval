@@ -228,6 +228,7 @@ interface StaticInput {
   bodyLines?: number
   integrity?: { checked?: number; missing?: string[] } | null
   failedChecks?: Array<{ id: string; fraction: number }>
+  modality?: string | null
 }
 
 type Gate = { level: 'strong' | 'mean' | 'weak' | 'none'; ci: Interval | null }
@@ -411,7 +412,14 @@ export function buildAdvice({
   const roots = (windows ?? []).filter((w) => w && w.origin !== 'subagent')
   const abandonWindows = (roots.length > 0 ? roots : (windows ?? [])).filter((w) => w && w.closeReason !== 'evicted')
   const abandonGate = gating ? gated(abandonWindows, (w) => (w.toolCalls || 0) === 0, 0.3, 400) : strong
-  if (stats.abandonRate !== null && stats.abandonRate > 0.3 && abandonGate.level !== 'none') {
+  const modality = sp?.modality ?? 'unknown'
+  const advisory = modality === 'advisory' || modality === 'format'
+  if (
+    !advisory &&
+    stats.abandonRate !== null &&
+    stats.abandonRate > 0.3 &&
+    abandonGate.level !== 'none'
+  ) {
     out.push({
       id: 'dead-load',
       severity: abandonGate.level === 'strong' ? 'warning' : 'info',

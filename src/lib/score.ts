@@ -625,7 +625,7 @@ function reliabilityScore(stats: Stats): number | null {
   return clamp(100 * loadOk * (0.6 + 0.4 * cleanWindow) * loopPenalty, 0, 100)
 }
 
-function effectivenessScore(stats: Stats): number | null {
+function effectivenessScore(stats: Stats, modality: SkillModality): number | null {
   if (stats.closed === 0) return null
   let score = 100
   // Explicit ratings are the strongest effectiveness signal. Text corrections
@@ -633,7 +633,9 @@ function effectivenessScore(stats: Stats): number | null {
   // dragged down by an unrelated follow-up message.
   if (stats.feedbackTotal > 0) score -= 50 * (stats.feedbackNegativeRate ?? 0)
   else score -= 45 * (stats.correctionRate ?? 0)
-  score -= 25 * (stats.abandonRate ?? 0)
+  // Answering without tools is the expected path for advisory/format skills, not abandonment.
+  const exempt = modality === 'advisory' || modality === 'format'
+  if (!exempt) score -= 25 * (stats.abandonRate ?? 0)
   score -= 20 * (stats.siblingRate ?? 0)
   score -= 10 * clamp(stats.errRate ?? 0, 0, 1)
   // Deliverables, workspace changes, settled jobs and completed team tasks are
@@ -642,12 +644,12 @@ function effectivenessScore(stats: Stats): number | null {
   return clamp(score, 0, 100)
 }
 
-function efficiencyScore(stats: Stats, tokenBudgetPerLoad = 20000): number | null {
+function efficiencyScore(stats: Stats, tokenBudgetPerLoad = 20000, modality: SkillModality = 'unknown'): number | null {
   if (stats.closed === 0) return null
   let score = 100
   const calls = stats.avgCalls ?? 0
   if (calls > 8) score -= Math.min(40, (calls - 8) * 6)
-  if (calls < 1) score -= 15
+  if (calls < 1 && modality !== 'advisory' && modality !== 'format') score -= 15
   const ms = stats.p50LoadMs
   if (ms !== null && Number.isFinite(ms) && ms > 2000) score -= Math.min(30, (ms - 2000) / 100)
   // Measured billable tokens per load: double the budget costs 30 points.
@@ -678,17 +680,18 @@ export function scoreSkill({
   tokenBudgetPerLoad = 20000,
 }: {
   stats: Stats
-  static?: { score?: number | null } | null
+  static?: { score?: number | null; modality?: SkillModality | null } | null
   weights?: Partial<Weights>
   thresholds?: Partial<Thresholds>
   minSamples?: number
   tokenBudgetPerLoad?: number
 }) {
+  const modality = (staticDim?.modality ?? 'unknown') as SkillModality
   const dims: Record<keyof Weights, number | null> = {
     static: staticDim?.score ?? null,
     reliability: reliabilityScore(stats),
-    effectiveness: effectivenessScore(stats),
-    efficiency: efficiencyScore(stats, tokenBudgetPerLoad),
+    effectiveness: effectivenessScore(stats, modality),
+    efficiency: efficiencyScore(stats, tokenBudgetPerLoad, modality),
   }
   // Merge partial overrides over the defaults, sanitize, and fall back to the
   // defaults when nothing positive remains. Direct callers (tests, scripts)
