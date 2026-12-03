@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.27.1 — web board security chip
+
+- **Consistent security visibility.** The standalone HTML dashboard now
+  renders the same critical/warning security chip as the DSH board card,
+  so a scanned finding is visible before the advice list.
+- Tests: **399 passing**.
+
 ## 1.27.0 — evaluation integrity, security scan, token transparency
 
 - **Evaluation integrity.** Skill modality now gates the static structure

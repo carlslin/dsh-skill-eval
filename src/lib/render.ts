@@ -445,6 +445,7 @@ interface BoardText {
   meta: (s: SkillEntry) => string
   evidence: (s: SkillEntry) => string
   noIssues: string
+  security: string
   nextTitle: string
   priority: string
   budget: string
@@ -541,6 +542,7 @@ const BOARD: Record<'en' | 'zh', BoardText> = {
       )} · ${fmt(s.stats.p50LoadMs, 0)}ms`,
     evidence: (s) => boardEvidence(s.stats, s.editImpact),
     noIssues: 'no issues from recorded evidence',
+    security: 'security',
     nextTitle: 'Next steps (ranked by expected gain / effort)',
     priority: 'priority',
     budget: 'budget',
@@ -583,6 +585,7 @@ const BOARD: Record<'en' | 'zh', BoardText> = {
       )} · ${fmt(s.stats.p50LoadMs, 0)}ms`,
     evidence: (s) => boardEvidence(s.stats, s.editImpact, 'zh'),
     noIssues: '按现有证据没有需要修的问题',
+    security: '安全',
     nextTitle: '下一步（按预期收益 / 成本排序）',
     priority: '优先级',
     budget: '预算',
@@ -625,6 +628,14 @@ export function renderHtml(input: Report, options: { lang?: string; base?: strin
             `<div class="dim"><span>${esc(t.dims[label] ?? label)}</span><i style="width:${v !== null && Number.isFinite(v) ? Math.max(0, Math.min(100, v)) : 0}%;background:${scoreColor(v)}"></i><b>${fmt(v)}</b></div>`,
         )
         .join('')
+      const security = s.security
+      const securityCount = security ? (security.critical ?? 0) + (security.warning ?? 0) : 0
+      const securityChip =
+        securityCount > 0
+          ? `<div class="chips"><span class="chip security" title="lexical security scan findings (critical/warning)">${esc(
+              t.security,
+            )} ${securityCount}</span></div>`
+          : ''
       const advice = s.advice
         .slice(0, 4)
         .map(
@@ -641,6 +652,7 @@ export function renderHtml(input: Report, options: { lang?: string; base?: strin
   <div class="dims">${cells}</div>
   <div class="meta">${esc(t.meta(s))}</div>
   ${t.evidence(s) ? `<div class="meta">${esc(t.evidence(s))}</div>` : ''}
+  ${securityChip}
   ${advice ? `<ul class="advice">${advice}</ul>` : `<div class="meta">${esc(t.noIssues)}</div>`}
 </article>`
     })
@@ -714,6 +726,10 @@ header{display:flex;align-items:center;gap:10px;margin-bottom:10px}
 .dim b{text-align:right;font-variant-numeric:tabular-nums;color:#3f3f46}
 @media (prefers-color-scheme:dark){.dim b{color:#c9c9d1}}
 .meta{font-size:11px;color:#8f8f9a;margin-bottom:8px}
+.chips{display:flex;flex-wrap:wrap;gap:4px;margin:-3px 0 8px}
+.chip{font-size:10px;line-height:1.6;padding:0 7px;border-radius:999px;background:#f4f4f5;color:#52525b;white-space:nowrap}
+.chip.security{border:1px solid #f0b4b4;background:#fff5f5;color:#b42318}
+@media (prefers-color-scheme:dark){.chip.security{border-color:#6b2b2b;background:#2a1515;color:#ff9b9b}}
 .advice{list-style:none;padding:0;margin:0;display:grid;gap:7px}
 .advice li{font-size:12px;padding-left:9px;border-left:3px solid #d4d4d8}
 .advice li b{display:block}

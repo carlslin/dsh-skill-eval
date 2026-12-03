@@ -171,3 +171,28 @@ test('the settings page is bilingual too', () => {
   assert.match(en, /weight: static/)
   assert.match(en, />Save</)
 })
+
+test('the dashboard renders a security chip for critical and warning findings', () => {
+  const security = {
+    ruleset: '2026-12-03.2',
+    scannedAt: 1,
+    critical: 1,
+    warning: 1,
+    info: 2,
+    findings: [],
+  }
+  const withFinding = partial<Report>({
+    ...REPORT,
+    skills: [{ ...REPORT.skills[0], security }],
+  })
+  const zh = renderHtml(withFinding, { lang: 'zh' })
+  assert.match(zh, /安全 2/)
+  const en = renderHtml(withFinding, { base: '/skill-eval' })
+  assert.match(en, /security 2/)
+
+  const clean = partial<Report>({
+    ...REPORT,
+    skills: [{ ...REPORT.skills[0], security: null }],
+  })
+  assert.equal(renderHtml(clean, { lang: 'zh' }).includes('安全 2'), false)
+})
