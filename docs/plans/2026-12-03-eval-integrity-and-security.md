@@ -1112,7 +1112,7 @@ Create src/lib/security.ts with this shape. The rule list is deliberately conser
       info: number
     }
 
-    export const SECURITY_RULESET = '2026-12-03.1'
+    export const SECURITY_RULESET = '2026-12-03.2'
 
     interface SecurityRule {
       id: string
@@ -1834,7 +1834,7 @@ node scripts/accept.mjs http://127.0.0.1:<port>
 
 In a session:
 
-1. `skill_eval_report({view:"security"})` returns "No known pattern matched" or a finding list with ruleset `2026-12-03.1`; a skill with no static record says "Not scanned".
+1. `skill_eval_report({view:"security"})` returns "No known pattern matched" or a finding list with ruleset `2026-12-03.2`; a skill with no static record says "Not scanned".
 2. `skill_eval_review` with this diff returns reject and appends one edit record:
 
    ````text

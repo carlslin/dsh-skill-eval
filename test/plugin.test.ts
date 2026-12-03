@@ -125,6 +125,17 @@ test('apply registers the report tool, command, route and prompt section', async
   })
 })
 
+test('the report tool exposes the security view', async () => {
+  await withDataDir(async (dataDir) => {
+    const { ctx, registered } = fakeCtx()
+    apply(ctx, { enabled: true, dataDir })
+    const tool = registered.tools.find((item) => item.name === 'skill_eval_report')
+    assert.ok(tool)
+    const text = await tool.execute({ view: 'security' })
+    assert.match(String(text), /Security scan/)
+  })
+})
+
 async function seedWindows(dataDir: string, skill = 'pdf-tools', count = 3) {
   const { appendFile, mkdir } = await import('node:fs/promises')
   await mkdir(dataDir, { recursive: true })

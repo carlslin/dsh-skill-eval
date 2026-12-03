@@ -395,6 +395,7 @@ function scanLines(
     findings.push(finding)
   }
   for (const rule of RULES) {
+    if (findings.length >= maxFindings) break
     const flags = rule.pattern.flags.includes('g') ? rule.pattern.flags : rule.pattern.flags + 'g'
     const re = new RegExp(rule.pattern.source, flags)
     let match: RegExpExecArray | null
