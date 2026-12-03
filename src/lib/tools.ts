@@ -11,6 +11,7 @@ import { buildLoopPlan, buildLoopPlans, renderLoopBatchMarkdown, renderLoopMarkd
 import { buildDevReport, renderDevMarkdown } from './dev.ts'
 import { buildHistory, buildImpact, renderHistoryMarkdown, renderImpactMarkdown } from './history.ts'
 import { hashHex } from './random.ts'
+import { renderSecurityMarkdown, scanSkillDiff } from './security.ts'
 import { listTurnReports, renderTurnReportsMarkdown } from './snapshot.ts'
 import {
   renderMcpMarkdown,
@@ -41,9 +42,9 @@ export const REPORT_PARAMETERS = {
     },
     view: {
       type: 'string',
-      enum: ['summary', 'mcp', 'runs', 'standard', 'loop', 'validity', 'history', 'impact', 'dev', 'turns'],
+      enum: ['summary', 'mcp', 'runs', 'standard', 'loop', 'validity', 'history', 'impact', 'dev', 'turns', 'security'],
       description:
-        'summary (default) scores every skill; mcp debugs MCP servers; runs lists recent sessions; standard shows the grading configuration; loop shows the next guided optimization step (add all:true for every actionable skill)',
+        'summary (default) scores every skill; mcp debugs MCP servers; runs lists recent sessions; standard shows the grading configuration; loop shows the next guided optimization step (add all:true for every actionable skill); security lists lexical security findings per skill (review aid, not a safety guarantee)',
     },
   },
   additionalProperties: false,
@@ -56,7 +57,7 @@ export const REPORT_OUTPUT = {
   },
 }
 
-export const VIEWS = ['summary', 'mcp', 'runs', 'standard', 'loop', 'validity', 'history', 'impact', 'dev', 'turns']
+export const VIEWS = ['summary', 'mcp', 'runs', 'standard', 'loop', 'validity', 'history', 'impact', 'dev', 'turns', 'security']
 
 export interface ReportArgs {
   view?: string
@@ -233,6 +234,13 @@ export async function runReport(
         ? renderRunsMarkdown(report)
         : renderStandardMarkdown(report)
   }
+  if (view === 'security') {
+    const report = await analyzer.build()
+    const rows = args.skill ? report.skills.filter((entry) => entry.skill === args.skill) : report.skills
+    return format === 'json'
+      ? JSON.stringify({ security: rows.map((entry) => ({ skill: entry.skill, security: entry.security ?? null })) }, null, 2)
+      : renderSecurityMarkdown({ skills: rows })
+  }
   if (args?.skill) {
     const entry = await analyzer.buildOne(String(args.skill))
     if (!entry) {
@@ -260,20 +268,35 @@ export async function runReview(analyzer: Pick<Analyzer, 'store'>, args: Json): 
       hypothesis: typeof args?.hypothesis === 'string' ? args.hypothesis : undefined,
       diff: typeof args?.diff === 'string' ? args.diff : undefined,
     })
+    const security = scanSkillDiff(args?.diff, { name: String(args?.skill ?? '') })
+    const securityReasons = security.findings
+      .filter((finding) => finding.severity !== 'info')
+      .map((finding) => ({
+        code: 'security-' + finding.id,
+        severity: finding.severity === 'critical' ? 'reject' : 'warn',
+        label: finding.title,
+        detail: 'line ' + finding.line + ': ' + finding.fix,
+      }))
+    const reasons = [...verdict.reasons, ...securityReasons]
+    const finalVerdict = reasons.some((reason) => reason.severity === 'reject')
+      ? 'reject'
+      : reasons.length > 0
+        ? 'warn'
+        : 'accept'
     await analyzer.store.append({
       t: 'edit',
       v: 1,
       at: Date.now(),
       skill: String(args?.skill ?? ''),
       hypothesis: typeof args?.hypothesis === 'string' ? args.hypothesis.slice(0, 500) : '',
-      verdict: verdict.verdict,
+      verdict: finalVerdict,
       dimension: typeof args?.dimension === 'string' ? args.dimension : null,
-      reasons: verdict.reasons.map((reason) => reason.code),
+      reasons: reasons.map((reason) => reason.code),
       diffHash: typeof args?.diff === 'string' ? hashHex(args.diff) : null,
     })
-    const lines = [`skill_eval_review: **${verdict.verdict}** for \`${args?.skill ?? ''}\``]
-    if (verdict.reasons.length === 0) lines.push('no leakage signals found')
-    for (const reason of verdict.reasons)
+    const lines = [`skill_eval_review: **${finalVerdict}** for \`${args?.skill ?? ''}\``]
+    if (reasons.length === 0) lines.push('no leakage signals found')
+    for (const reason of reasons)
       lines.push(`- [${reason.severity}] ${reason.code}: ${reason.label} — ${reason.detail}`)
     return lines.join('\n')
   } catch (error) {

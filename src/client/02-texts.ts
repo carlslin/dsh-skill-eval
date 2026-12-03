@@ -37,6 +37,7 @@ const TEXTS = {
     compactions: '压缩',
     editImpact: '改动效果',
     model: '模型',
+    security: '安全',
     dims: {
       static: '静态质量',
       reliability: '可靠性',
@@ -190,6 +191,7 @@ const TEXTS = {
     compactions: 'compactions',
     editImpact: 'edit',
     model: 'model',
+    security: 'security',
     dims: {
       static: 'static',
       reliability: 'reliability',

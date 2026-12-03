@@ -380,6 +380,14 @@ function evidenceChips(skill: SkillData, t: Texts): Array<{ key: string; label: 
   const modelKeys = Object.keys(stats.models || {})
   if (modelKeys.length > 0)
     chips.push({ key: 'model', label: t.model + ' ' + modelKeys[0], title: 'model(s) observed' })
+  const security = skill.security
+  if (security && (security.critical || security.warning)) {
+    chips.push({
+      key: 'security',
+      label: t.security + ' ' + ((security.critical ?? 0) + (security.warning ?? 0)),
+      title: 'lexical security scan findings (critical/warning)',
+    })
+  }
   const impact = skill.editImpact
   if (impact) {
     const deltaValue = typeof impact.delta === 'number' ? impact.delta : null

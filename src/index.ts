@@ -438,7 +438,7 @@ export function apply(ctx: Host, config: PluginConfig): void {
       const dispose = ctx.tools.register({
         name: 'skill_eval_review',
         description:
-          'Screen a proposed skill edit for leakage before applying it (benchmark names, hardcoded answers/dates/paths, task-specific logic) and record the hypothesis + verdict in the audit ledger. Use it before rewriting a skill because of eval feedback.',
+          'Screen a proposed skill edit for leakage before applying it (benchmark names, hardcoded answers/dates/paths, task-specific logic) and record the hypothesis + verdict in the audit ledger. Use it before rewriting a skill because of eval feedback. It also rejects a diff whose added lines match a critical lexical security rule.',
         parameters: {
           type: 'object',
           properties: {

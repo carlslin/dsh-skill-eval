@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { Config, apply, inject, name } from '../src/index.ts'
+import { REPORT_PARAMETERS } from '../src/lib/tools.ts'
 import type { Fake, Fn } from './helpers.ts'
 import { partial } from './helpers.ts'
 import type { Report } from '../src/lib/report.ts'
@@ -968,4 +969,8 @@ test('saved settings win over a profile snapshots object', async () => {
     assert.equal(payload.values.turnReports, true)
     assert.equal(payload.values.turnReportsKeep, 7)
   })
+})
+
+test('the report tool advertises the security view', () => {
+  assert.ok(REPORT_PARAMETERS.properties.view.enum.includes('security'))
 })
