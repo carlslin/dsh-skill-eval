@@ -98,6 +98,32 @@ test('validity refuses net-benefit and model-conditional claims', () => {
   assert.ok(validity.cannotSayZh.some((line) => /净收益/.test(line)))
 })
 
+test('the unknown model bucket does not make a skill mixed', () => {
+  const report = partial<ValidityInput & Report>({
+    scoring: { minSamples: 3, resamples: 200 },
+    skills: [
+      {
+        skill: 'a',
+        score: { total: 80, ci: { low: 75, high: 85 }, provisional: false },
+        advice: [],
+        modelMix: [
+          { model: 'deepseek/v4', loads: 4 },
+          { model: 'unknown', loads: 2 },
+        ],
+      },
+    ],
+  })
+  const validity = buildValidity(report)
+  assert.equal(
+    validity.canSay.some((line) => /model mix/.test(line)),
+    false,
+  )
+  assert.equal(
+    validity.cannotSay.some((line) => /model-conditional/.test(line)),
+    false,
+  )
+})
+
 test('validity flags static scores recorded under an older rubric', () => {
   const report = partial<ValidityInput & Report>({
     scoring: { minSamples: 3, resamples: 200 },

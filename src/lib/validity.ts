@@ -83,7 +83,9 @@ export function buildValidity(report: ValidityInput | null | undefined, options:
     )
   }
   if (skills.length < 3) cannotSay.push('too few skills to estimate a ranking or a cross-skill baseline')
-  const mixedModels = skills.filter((entry) => (entry?.modelMix?.length ?? 0) > 1).length
+  const mixedModels = skills.filter(
+    (entry) => (entry?.modelMix?.filter((item) => item?.model !== 'unknown').length ?? 0) > 1,
+  ).length
   if (mixedModels > 0) {
     canSay.push('model mix recorded for ' + mixedModels + ' skill(s)')
     cannotSay.push(

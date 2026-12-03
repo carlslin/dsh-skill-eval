@@ -30,7 +30,7 @@ export interface SecurityReport {
   info: number
 }
 
-export const SECURITY_RULESET = '2026-12-03.1'
+export const SECURITY_RULESET = '2026-12-03.2'
 
 interface SecurityRule {
   id: string
@@ -78,16 +78,6 @@ const RULES: SecurityRule[] = [
     fixZh: '删掉保密指令；用户必须能看到 agent 做了什么。',
   },
   {
-    id: 'hidden-html-comment',
-    severity: 'warning',
-    category: 'prompt-injection',
-    pattern: /<!--[\s\S]{80,}?-->/,
-    title: 'Large hidden HTML comment',
-    titleZh: '大段隐藏 HTML 注释',
-    fix: 'Move visible instructions into the body; hidden text is not reviewable.',
-    fixZh: '把可见指令放进正文；隐藏文本无法被审查。',
-  },
-  {
     id: 'zero-width',
     severity: 'warning',
     category: 'prompt-injection',
@@ -132,7 +122,7 @@ const RULES: SecurityRule[] = [
     id: 'curl-pipe-shell',
     severity: 'critical',
     category: 'exfiltration',
-    pattern: /\bcurl\b[^\n|]{0,300}\|\s*(?:ba|z|da)?sh\b/i,
+    pattern: /\bcurl\b[^\n|]{0,300}\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b/i,
     title: 'Download piped into a shell',
     titleZh: '下载内容直接管道给 shell',
     fix: 'Download to a file, inspect it, then run it; never pipe a remote script into a shell.',
@@ -257,17 +247,29 @@ const RULES: SecurityRule[] = [
   },
 ]
 
-function lineAt(source: string, index: number): number {
-  let line = 1
-  for (let i = 0; i < index && i < source.length; i += 1) if (source[i] === '\n') line += 1
-  return line
+function lineStarts(source: string): number[] {
+  const starts = [0]
+  for (let i = 0; i < source.length; i += 1) if (source[i] === '\n') starts.push(i + 1)
+  return starts
+}
+
+// Binary search: the line is the last start at or before the match index.
+function lineAt(starts: number[], index: number): number {
+  let lo = 0
+  let hi = starts.length - 1
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1
+    if (starts[mid] <= index) lo = mid + 1
+    else hi = mid - 1
+  }
+  return Math.max(1, hi + 1)
 }
 
 function codeBlockRanges(lines: string[]): Array<[number, number]> {
   const ranges: Array<[number, number]> = []
   let start = -1
   for (let i = 0; i < lines.length; i += 1) {
-    if (/^\s*```/.test(lines[i])) {
+    if (/^\s*(?:```|~~~)/.test(lines[i])) {
       if (start === -1) start = i + 2
       else {
         ranges.push([start, i])
@@ -323,19 +325,75 @@ export function scanSkillText(text: unknown, options: { name?: string; maxFindin
   return scanLines(typeof text === 'string' ? text : '', options, null)
 }
 
+// indexOf-based so a hostile body full of unclosed "<!--" cannot backtrack.
+function hasLineInRange(lines: number[], start: number, end: number): boolean {
+  let lo = 0
+  let hi = lines.length - 1
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1
+    if (lines[mid] < start) lo = mid + 1
+    else hi = mid - 1
+  }
+  return lo < lines.length && lines[lo] <= end
+}
+
+function hiddenCommentFindings(
+  source: string,
+  lines: string[],
+  starts: number[],
+  onlyLines: number[] | null,
+): SecurityFinding[] {
+  const findings: SecurityFinding[] = []
+  let index = 0
+  for (;;) {
+    const start = source.indexOf('<!--', index)
+    if (start === -1) break
+    const end = source.indexOf('-->', start + 4)
+    if (end === -1) break
+    const startLine = lineAt(starts, start)
+    const endLine = lineAt(starts, end)
+    const touchesAdded = !onlyLines || hasLineInRange(onlyLines, startLine, endLine)
+    if (touchesAdded && end - start - 4 >= 80) {
+      findings.push({
+        id: 'hidden-html-comment',
+        severity: 'warning',
+        category: 'prompt-injection',
+        line: startLine,
+        evidence: evidenceFor(lines[startLine - 1] ?? ''),
+        title: 'Large hidden HTML comment',
+        titleZh: '大段隐藏 HTML 注释',
+        fix: 'Move visible instructions into the body; hidden text is not reviewable.',
+        fixZh: '把可见指令放进正文；隐藏文本无法被审查。',
+      })
+    }
+    index = end + 3
+  }
+  return findings
+}
+
 // One rule loop for raw text and diffs. onlyLines (1-based) restricts which
 // lines may produce a finding; fence ranges are still computed on all lines.
 function scanLines(
   source: string,
   options: { name?: string; maxFindings?: number },
   onlyLines: Set<number> | null,
+  codeOnlyOnAdded = false,
 ): SecurityReport {
   const maxFindings = Math.max(1, options.maxFindings ?? 50)
   if (source.length === 0) return reportOf([])
   const lines = source.split('\n')
+  const starts = lineStarts(source)
   const codeRanges = codeBlockRanges(lines)
+  const addedLines = onlyLines ? [...onlyLines].sort((a, b) => a - b) : null
   const findings: SecurityFinding[] = []
   const seen = new Set<string>()
+  for (const finding of hiddenCommentFindings(source, lines, starts, addedLines)) {
+    if (findings.length >= maxFindings) break
+    const key = finding.id + ':' + finding.line
+    if (seen.has(key)) continue
+    seen.add(key)
+    findings.push(finding)
+  }
   for (const rule of RULES) {
     const flags = rule.pattern.flags.includes('g') ? rule.pattern.flags : rule.pattern.flags + 'g'
     const re = new RegExp(rule.pattern.source, flags)
@@ -345,9 +403,9 @@ function scanLines(
         re.lastIndex += 1
         continue
       }
-      const line = lineAt(source, match.index)
+      const line = lineAt(starts, match.index)
       if (onlyLines && !onlyLines.has(line)) continue
-      if (rule.codeOnly && !inCodeBlock(codeRanges, line)) continue
+      if (rule.codeOnly && !inCodeBlock(codeRanges, line) && !(codeOnlyOnAdded && onlyLines?.has(line))) continue
       const lineText = lines[line - 1] ?? ''
       if (rule.allow?.test(lineText)) continue
       const key = rule.id + ':' + line
@@ -401,7 +459,7 @@ export function scanSkillDiff(diff: unknown, options: { name?: string; maxFindin
     }
     // '-' lines are the pre-image only and are dropped.
   }
-  return scanLines(post.join('\n'), options, added)
+  return scanLines(post.join('\n'), options, added, true)
 }
 
 const CATEGORIES = new Set<SecurityCategory>([

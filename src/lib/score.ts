@@ -303,7 +303,12 @@ export function staticProfile(
   const invocation = summary.invocation
   const modelInvocable = !invocation || invocation.modelInvocable !== false
   const modality = classifySkillModality({ name: summary.name, content, path: summary.path ?? definition?.path })
-  const security = options.security === undefined ? scanSkillText(content, { name: summary.name }) : options.security
+  const security =
+    options.security === undefined
+      ? content.trim().length > 0
+        ? scanSkillText(content, { name: summary.name })
+        : null
+      : options.security
   const view = {
     name: summary.name,
     description: summary.description ?? '',

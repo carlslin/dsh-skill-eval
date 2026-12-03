@@ -98,6 +98,11 @@ test('a stub skill scores low and reports the failing checks', () => {
   assert.ok(ids.includes('no-placeholder'), ids.join(','))
 })
 
+test('an unresolved body has no security report', () => {
+  const profile = staticProfile(GOOD_SKILL, undefined)
+  assert.equal(profile?.security, null)
+})
+
 test('staticProfile tolerates a missing definition', () => {
   const profile = staticProfile(GOOD_SKILL, undefined)
   assert.ok(profile)
