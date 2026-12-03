@@ -140,8 +140,8 @@ const FIELD_HELP: Record<string, { en: string; zh: string }> = {
     zh: '单个 MCP 工具 p95 延迟达到多少时告警。',
   },
   promptHint: {
-    en: 'One-line system-prompt hint; off means zero fixed token cost.',
-    zh: '系统提示里的单行提示；关闭即零固定 token 成本。',
+    en: 'Adds ~120-140 tokens/turn. The two tool schemas add ~500-670 more; off removes only the hint. Result strip, board and snapshots are 0.',
+    zh: '每轮约 120–140 tokens；两个工具 schema 另约 500–670。关闭只去掉提示词，不等于零固定开销；结果条/看板/快照 0 token。',
   },
   reportOnTurnEnd: {
     en: 'Write latest.md/latest.json after each settled turn. Trio: latest + turns + keep.',
@@ -518,9 +518,10 @@ export function renderConfigHtml({
   const field = (def: SettingsField) => {
     const value = readSetting(config, def.key)
     if (def.type === 'boolean') {
+      const help = zh ? def.helpZh : def.help
       return `<label class="row check"><input type="checkbox" name="${def.key}" ${
         value === true ? 'checked' : ''
-      }><span>${escape(label(def))}</span></label>`
+      }><span>${escape(label(def))}${help ? `<small>${escape(help)}</small>` : ''}</span></label>`
     }
     const help = zh ? def.helpZh : def.help
     return `<label class="row"><span class="label">${escape(label(def))}${

@@ -262,3 +262,21 @@ test('the Chinese settings page localizes boards and calls units', () => {
   assert.doesNotMatch(html, />boards</)
   assert.doesNotMatch(html, />calls</)
 })
+
+test('promptHint help states the real fixed cost', () => {
+  const field = SETTINGS_FIELDS.find((item) => item.key === 'promptHint')
+  assert.ok(field)
+  assert.match(String(field.help), /tool schema|tools/i)
+  assert.doesNotMatch(String(field.help), /zero fixed/i)
+  const html = renderConfigHtml({ config: {}, base: '/skill-eval' })
+  assert.match(html, /tool schema/i)
+})
+
+test('token overhead summaries use the same totals in every document', async () => {
+  for (const file of ['README.md', 'README.zh.md', 'docs/DETAIL.md', 'CHANGELOG.md']) {
+    const text = (await readFile(new URL('../' + file, import.meta.url), 'utf8')).replaceAll('–', '-')
+    assert.match(text, /620-810/, file + ': default total')
+    assert.match(text, /500-670/, file + ': tool-only total')
+    assert.doesNotMatch(text, /650-750|600-700|500-650|500-600/, file + ': stale total')
+  }
+})

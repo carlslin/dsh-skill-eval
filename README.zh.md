@@ -81,6 +81,40 @@ _文件_，而上面这些信号只有在 harness 真跑起来时才存在。
 
 建议不是套话：每条都带触发它的数字和具体改法；中文界面下标题和修复都是中文。
 
+## Token 开销
+
+插件自己不调用模型。结果条、看板、快照和遥测都不进入模型上下文，0 token；
+固定开销来自每轮都会出现的系统提示和工具 schema：
+
+| 面                          | 何时进入上下文                  | 粗估（3.5–4 字符/token） |
+| --------------------------- | ------------------------------- | ------------------------ |
+| 结果条 / 看板 / 快照 / 遥测 | 从不                            | 0                        |
+| promptHint（默认开）        | 每轮                            | 约 120–140               |
+| skill_eval_report schema    | 每轮（registerTool:true）       | 约 300–400               |
+| skill_eval_review schema    | 每轮（registerReviewTool:true） | 约 200–270               |
+| /skill-eval command 描述    | 若宿主注入                      | 约 20                    |
+| 报告/审查工具的实际调用     | 仅 agent 主动调用               | 可变，报告越大越贵       |
+
+默认两个工具 + 提示词合计约 620–810 tokens/轮；只关 promptHint 仍有约
+500–670；把两个工具也关掉才是 0（若宿主注入 command 描述，再关
+registerCommand）。缓存可能降低计费，但不会把上下文占用变成零。
+
+表中的数字是近似值；每次改工具描述或提示词后，重新按字符数估算并四舍五入
+到 50。关键是量级和“关闭哪些开关才是 0”，不是精确到个位。
+
+tokensPerLoad 是 gross：它来自窗口内的 assistant/message.usage，包含插件
+自己的固定开销和窗口内报告工具的输出。把它当作 skill 成本的上界，不是
+纯 skill 成本。
+
+零固定成本模式（只保留记录和看板，agent 不能直接查报告）。promptHint 运行时生效；
+registerTool / registerReviewTool / registerCommand 是只读配置（不在设置页），
+在插件 apply 时注册，改完要重载插件或重启宿主：
+
+    promptHint: false
+    registerTool: false
+    registerReviewTool: false
+    registerCommand: false
+
 ## 入口
 
 日常只用三个地方：
@@ -163,7 +197,7 @@ turnReports: true # 每个结算回合写一份看板到 reports/turns/
 turnReportsKeep: 50 # 保留多少块按回合看板
 reportOnTurnEnd: true # 每回合写 latest.md + latest.json
 # snapshots: { latest: true, turns: true, keep: 50 } # 三件套可写成一个对象
-promptHint: true # 系统提示里一行提示；false = 零固定成本
+promptHint: true # 系统提示里一行提示（约 120–140 tokens/轮）；false 只去掉提示，工具 schema 仍在
 registerReviewTool: true # skill_eval_review：泄漏审查 + 审计账本
 ```
 

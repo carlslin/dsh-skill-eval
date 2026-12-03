@@ -598,10 +598,23 @@ mcpErrorRatePercent: 20 # MCP server error-rate alert % (needs >= 5 calls)
 mcpToolErrorRatePercent: 30 # single MCP tool error-rate alert %
 mcpP95Ms: 3000 # MCP server p95 alert (ms)
 mcpToolP95Ms: 5000 # single MCP tool p95 alert (ms)
-promptHint: true # the one-line system-prompt hint (~60 tokens/turn); false = zero fixed cost
+promptHint: true # usage hint (~120-140 tokens/turn); false removes only the hint; tool schemas are separate
 inspectProvider: true # register the eval data as a Cordis Inspect provider
 registerTool: true
 registerCommand: true
 webDashboard: true # HTML page + the JSON route the client reads (versioned alias included)
 dashboardPath: /skill-eval # change it if a reload could not reclaim the old route (data/settings mirrored under it)
 ```
+
+### token overhead
+
+The plugin makes no model calls. The result strip, board, snapshots and
+telemetry are zero-token. The fixed cost is the system-prompt hint plus the
+registered tool schemas; the variable cost is the report/review tool output
+when the agent calls one. Defaults are roughly 620-810 tokens/turn; turning
+promptHint off leaves roughly 500-670; disabling both tools (and the command
+when the host serializes it) is the zero fixed-cost mode.
+
+tokensPerLoad is gross: it includes the plugin's fixed overhead and any
+report-tool output in the window. Treat it as an upper bound on the skill's
+own token cost.

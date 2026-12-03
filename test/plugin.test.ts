@@ -121,6 +121,7 @@ test('apply registers the report tool, command, route and prompt section', async
     assert.equal(registered.sections.length, 1)
     assert.equal(registered.sections[0].name, 'skill-eval:usage')
     assert.match(registered.sections[0].text({}), /skill_eval_report/)
+    assert.match(String(reportTool.description), /inside a skill window/i)
   })
 })
 
@@ -973,4 +974,25 @@ test('saved settings win over a profile snapshots object', async () => {
 
 test('the report tool advertises the security view', () => {
   assert.ok(REPORT_PARAMETERS.properties.view.enum.includes('security'))
+})
+
+test('documented token ranges match the registered hint and tool schemas', async () => {
+  await withDataDir(async (dataDir) => {
+    const { ctx, registered } = fakeCtx()
+    apply(ctx, { enabled: true, dataDir })
+    // 3.5-4 chars/token, the same estimate the docs use; 5% slack for rounding.
+    const estimate = (text: string) => [text.length / 4, text.length / 3.5]
+    const schema = (name: string) => {
+      const tool = registered.tools.find((item) => item.name === name)
+      return name + tool.description + JSON.stringify(tool.parameters)
+    }
+    const within = ([lo, hi]: number[], [min, max]: number[], label: string) =>
+      assert.ok(
+        lo >= min * 0.95 && hi <= max * 1.05,
+        `${label}: ~${Math.round(lo)}-${Math.round(hi)} vs documented ${min}-${max}`,
+      )
+    within(estimate(registered.sections[0].text({})), [120, 140], 'promptHint')
+    within(estimate(schema('skill_eval_report')), [300, 400], 'skill_eval_report')
+    within(estimate(schema('skill_eval_review')), [200, 270], 'skill_eval_review')
+  })
 })

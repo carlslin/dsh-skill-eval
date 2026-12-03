@@ -86,6 +86,18 @@ concrete edit:
         the "do not" list; add a short self-check the model must run before answering.
 ```
 
+## Token overhead
+
+The plugin makes no model calls. The result strip, board, snapshots and
+telemetry are 0 tokens. The fixed cost is the system-prompt hint plus the
+registered tool schemas; the variable cost is the report/review output when
+the agent calls one. Defaults are ~620-810 tokens/turn; promptHint off
+leaves ~500-670; disabling both tools is the zero fixed-cost mode
+(registerTool/registerReviewTool/registerCommand are config-only and take
+effect after a plugin reload or host restart; promptHint applies live).
+tokensPerLoad is gross: it includes the plugin's own overhead and any
+report-tool output. Treat it as an upper bound on the skill's cost.
+
 ## Entry points
 
 Everyday use is three places only:
@@ -191,7 +203,7 @@ turnReports: true # one board per settled turn under reports/turns/
 turnReportsKeep: 50 # per-turn boards to keep
 reportOnTurnEnd: true # write reports/latest.md + latest.json after each turn
 # snapshots: { latest: true, turns: true, keep: 50 } # same trio as one object
-promptHint: true # the one-line system-prompt hint; false = zero fixed cost
+promptHint: true # the usage hint (~120-140 tokens/turn); false removes only the hint; tool schemas are separate
 registerReviewTool: true # skill_eval_review: leakage critic + audit ledger
 ```
 

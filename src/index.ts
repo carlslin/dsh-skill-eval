@@ -155,7 +155,7 @@ export const Config = z.object({
   registerReviewTool: z
     .boolean()
     .default(true)
-    .description('register skill_eval_review (leakage critic + edit ledger)'),
+    .description('register skill_eval_review (its tool schema adds ~200-270 tokens/turn)'),
   adviceNoiseFloor: z
     .boolean()
     .default(true)
@@ -198,9 +198,17 @@ export const Config = z.object({
   promptHint: z
     .boolean()
     .default(true)
-    .description('add the one-line usage hint to the system prompt (the only per-turn token cost, about 60 tokens)'),
-  registerTool: z.boolean().default(true).description('register the skill_eval_report tool'),
-  registerCommand: z.boolean().default(true).description('register the /skill-eval command'),
+    .description(
+      'add the usage hint to the system prompt (~120-140 tokens/turn). Tool schemas are a separate fixed cost; false removes only the hint.',
+    ),
+  registerTool: z
+    .boolean()
+    .default(true)
+    .description('register skill_eval_report (its tool schema adds ~300-400 tokens/turn to every model request)'),
+  registerCommand: z
+    .boolean()
+    .default(true)
+    .description('register the /skill-eval command (the host may also serialize its description into the prompt)'),
   webDashboard: z
     .boolean()
     .default(true)
@@ -414,7 +422,7 @@ export function apply(ctx: Host, config: PluginConfig): void {
         ctx.tools.register({
           name: 'skill_eval_report',
           description:
-            'Report recorded skill execution telemetry with a 0-100 score, an A-F grade and evidence-cited fixes. Use it when the user asks how a skill performed, why it is unreliable, or how to improve a skill. Every fix is backed by a recorded signal (failed loads, post-load tool errors, user corrections, ignored loads, sibling collisions, load latency) or a static authoring check.',
+            'Report recorded skill execution telemetry with a 0-100 score, an A-F grade and evidence-cited fixes. Use it when the user asks how a skill performed, why it is unreliable, or how to improve a skill. Every fix is backed by a recorded signal (failed loads, post-load tool errors, user corrections, ignored loads, sibling collisions, load latency) or a static authoring check. For routine checks prefer the board/result strip; calling this tool inside a skill window adds its output to that skill token cost.',
           parameters: REPORT_PARAMETERS,
           output: REPORT_OUTPUT,
           async execute(args: { view?: string; skill?: unknown; format?: string; all?: boolean } | null | undefined) {
@@ -438,7 +446,7 @@ export function apply(ctx: Host, config: PluginConfig): void {
       const dispose = ctx.tools.register({
         name: 'skill_eval_review',
         description:
-          'Screen a proposed skill edit for leakage before applying it (benchmark names, hardcoded answers/dates/paths, task-specific logic) and record the hypothesis + verdict in the audit ledger. Use it before rewriting a skill because of eval feedback. It also rejects a diff whose added lines match a critical lexical security rule.',
+          'Screen a proposed skill edit for leakage before applying it (benchmark names, hardcoded answers/dates/paths, task-specific logic) and record the hypothesis + verdict in the audit ledger. Use it before rewriting a skill because of eval feedback. It also rejects a diff whose added lines match a critical lexical security rule. For routine checks prefer the board; calling it inside a skill window adds its output to that skill token cost.',
         parameters: {
           type: 'object',
           properties: {

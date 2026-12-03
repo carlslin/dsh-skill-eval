@@ -14,7 +14,12 @@
   Secret evidence is redacted before persistence.
 - **CI.** GitHub Actions runs format check, lint, typecheck, tests and a
   production-dependency audit on pnpm.
-- Tests: **388 passing**.
+- **Token transparency.** Corrected the "zero fixed cost" claims: the
+  prompt hint is ~120-140 tokens/turn, the two tool schemas ~500-670 more
+  (~620-810 by default), and tokensPerLoad is gross (includes the plugin's own overhead and report
+  output). Added the zero fixed-cost mode and the result-strip/board = 0
+  distinction.
+- Tests: **391 passing**.
 
 ## 1.26.0 — trigger audit
 
