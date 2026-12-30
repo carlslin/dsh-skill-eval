@@ -143,3 +143,38 @@ test('impact with no edits explains the review step', () => {
     /Use skill_eval_review/,
   )
 })
+
+test('impact honours custom minSamples and renders scoreImpact summary', () => {
+  const base = records([
+    { calls: 2, errors: 1 },
+    { calls: 2, errors: 1 },
+    { calls: 2, errors: 0 },
+    { calls: 2, errors: 0 },
+  ])
+  base.push({
+    t: 'edit',
+    at: now + 1_500,
+    skill: 'pdf-tools',
+    verdict: 'accept',
+    dimension: 'reliability',
+    hypothesis: 'fix paths',
+  })
+  const impact = buildImpact(base, 'pdf-tools', { minSamples: 3 })
+  assert.equal(impact.comparisons[0].verdict, 'inconclusive')
+  assert.match(impact.comparisons[0].note, /needs 3 closed loads/)
+
+  const text = renderImpactMarkdown(impact, {
+    before: { score: 68.5, loads: 3 },
+    after: { score: 89.0, loads: 3 },
+    delta: 20.5,
+    significant: true,
+    direction: 'improved',
+    dimension: 'reliability',
+    hypothesis: 'fix paths',
+  })
+  assert.match(text, /### Overall score impact \(latest edit\)/)
+  assert.match(text, /68\.5/)
+  assert.match(text, /89(\.0)?/)
+  assert.match(text, /\+20\.5/)
+  assert.match(text, /improved/)
+})

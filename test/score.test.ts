@@ -371,6 +371,7 @@ test('aggregate keeps only the last five load error messages', () => {
   assert.equal(stats.loads - stats.loadOk, 10)
 })
 
+<<<<<<< HEAD
 test('a short advisory skill is not penalised for missing structure', () => {
   const profile = staticProfile(
     {
@@ -465,4 +466,25 @@ test('a security finding does not change the score', () => {
   const clean = staticProfile(skill, { content }, { security: null })
   assert.ok(scanned?.security?.critical)
   assert.equal(scanned?.score, clean?.score)
+})
+
+test('aggregate computes tokensPerCall alongside tokensPerLoad', () => {
+  const stats = aggregate([
+    {
+      at: 1,
+      ok: true,
+      loadMs: 80,
+      window: {
+        toolCalls: 4,
+        errors: 0,
+        corrections: [],
+        otherSkills: [],
+        turnEnded: true,
+        tokens: { input: 2400, output: 600, cacheRead: 0, calls: 3 },
+      },
+    },
+  ])
+  assert.equal(stats.tokensPerLoad, 3000)
+  assert.equal(stats.tokensPerCall, 1000)
+>>>>>>> 31fce25 (feat: accuracy fixes, model breakdown, auto edit detection, commands, compact snapshots and tail cache)
 })

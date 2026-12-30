@@ -327,6 +327,19 @@ export function renderSkillMarkdown(entry: SkillEntry): string {
   }
   const presetKeys = Object.keys(entry.stats.presets ?? {})
   if (presetKeys.length > 0) lines.push(`- presets observed: ${presetKeys.slice(0, 3).join(', ')}`)
+  const breakdown = entry.modelBreakdown ?? []
+  if (breakdown.length >= 2) {
+    lines.push('')
+    lines.push('### by model')
+    lines.push('')
+    lines.push('| model | loads | score | grade | err | tok/load |')
+    lines.push('|---|---|---|---|---|---|')
+    for (const row of breakdown) {
+      lines.push(
+        `| \`${escapeMdCell(row.model)}\` | ${row.loads} | ${fmt(row.score)} | **${row.grade}** | ${pct(row.errRate)} | ${row.tokensPerLoad === null ? '—' : row.tokensPerLoad} |`,
+      )
+    }
+  }
   const impact = entry.editImpact
   if (impact) {
     lines.push('')

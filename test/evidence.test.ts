@@ -526,3 +526,42 @@ test('message feedback still reaches a window persisted by a previous recorder',
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('recorder auto-detects unreviewed static skill changes', async () => {
+  const { dir, store } = await tempStore()
+  const ctx = fakeCtx()
+  let version = 1
+  const recorder = createRecorder(
+    ctx,
+    { windowToolCalls: 12 },
+    {
+      store,
+      resolveSkill: async () => ({
+        summary: {
+          name: 'alpha',
+          description: version === 1 ? 'Old description text' : 'New updated description text with Use when clause',
+        },
+        definition: { content: version === 1 ? '# Alpha v1\nline' : '# Alpha v2\n## Usage\nline\nline' },
+      }),
+    },
+  )
+  try {
+    loadSkill(ctx, 'alpha', 'c1')
+    await recorder.flush()
+    let records = await settle(store)
+    assert.equal(
+      records.some((r) => r.t === 'edit' && r.verdict === 'unreviewed'),
+      false,
+      'first sighting must not invent an edit',
+    )
+    version = 2
+    loadSkill(ctx, 'alpha', 'c2')
+    await recorder.flush()
+    records = await settle(store)
+    const autoEdits = records.filter((r) => r.t === 'edit' && r.skill === 'alpha' && r.verdict === 'unreviewed')
+    assert.equal(autoEdits.length, 1, 'changed static profile records an unreviewed edit marker')
+  } finally {
+    await recorder.dispose()
+    await rm(dir, { recursive: true, force: true })
+  }
+})

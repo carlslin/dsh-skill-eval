@@ -773,6 +773,7 @@ test('report steps include every step shown in the recent stepTurns window', asy
   }
 })
 
+<<<<<<< HEAD
 test('skipped static checks are not rendered as failures', () => {
   const markdown = renderSkillMarkdown(
     partial<Parameters<typeof renderSkillMarkdown>[0]>({
@@ -839,6 +840,115 @@ test('an actual old static event builds and renders with normalised new fields',
     assert.equal(entry.security, null)
     assert.deepEqual(entry.modelMix, [])
     assert.match(renderSkillMarkdown(entry), /scoped-only/)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('build({ sinceMs }) filters old loads while keeping static/edit records', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'skill-eval-since-'))
+  try {
+    const store = new EventStore(dir)
+    const now = Date.now()
+    const oldAt = now - 20 * 86_400_000
+    await store.append({
+      t: 'skill',
+      at: oldAt,
+      sessionId: 's',
+      skill: 'alpha',
+      callId: 'c1',
+      ok: true,
+      windowId: 's:c1',
+    })
+    await store.append({
+      t: 'window',
+      at: oldAt,
+      sessionId: 's',
+      skill: 'alpha',
+      windowId: 's:c1',
+      toolCalls: 2,
+      errors: 1,
+    })
+    await store.append({
+      t: 'skill',
+      at: now,
+      sessionId: 's',
+      skill: 'alpha',
+      callId: 'c2',
+      ok: true,
+      windowId: 's:c2',
+    })
+    await store.append({
+      t: 'window',
+      at: now,
+      sessionId: 's',
+      skill: 'alpha',
+      windowId: 's:c2',
+      toolCalls: 2,
+      errors: 0,
+    })
+    await store.append({ t: 'edit', at: oldAt, skill: 'alpha', verdict: 'accept', dimension: 'static' })
+    await store.queue
+    const analyzer = createAnalyzer(fakeCtx(), { dataDir: dir })
+    const all = await analyzer.build()
+    const recent = await analyzer.build({ sinceMs: now - 7 * 86_400_000 })
+    assert.equal(all.skills[0].stats.loads, 2)
+    assert.equal(recent.skills[0].stats.loads, 1)
+    assert.equal(recent.edits.length, 1)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('report computes per-model breakdown for multi-model skills', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'skill-eval-models-'))
+  try {
+    const store = new EventStore(dir)
+    const now = Date.now()
+    await store.append({
+      t: 'skill',
+      at: now,
+      sessionId: 's1',
+      skill: 'alpha',
+      callId: 'c1',
+      ok: true,
+      windowId: 's1:c1',
+    })
+    await store.append({
+      t: 'window',
+      at: now,
+      sessionId: 's1',
+      skill: 'alpha',
+      windowId: 's1:c1',
+      toolCalls: 2,
+      errors: 0,
+      model: { provider: 'deepseek', model: 'v3' },
+    })
+    await store.append({
+      t: 'skill',
+      at: now + 1,
+      sessionId: 's2',
+      skill: 'alpha',
+      callId: 'c2',
+      ok: true,
+      windowId: 's2:c2',
+    })
+    await store.append({
+      t: 'window',
+      at: now + 1,
+      sessionId: 's2',
+      skill: 'alpha',
+      windowId: 's2:c2',
+      toolCalls: 2,
+      errors: 2,
+      model: { provider: 'anthropic', model: 'claude' },
+    })
+    await store.queue
+    const report = await createAnalyzer(fakeCtx(), { dataDir: dir }).build()
+    const breakdown = report.skills[0].modelBreakdown
+    assert.equal(breakdown.length, 2)
+    const names = breakdown.map((item) => item.model).sort()
+    assert.deepEqual(names, ['anthropic/claude', 'deepseek/v3'])
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

@@ -376,6 +376,19 @@ export function staticProfile(
  *   } | null
  * }
  */
+export function hasProducedOutcome(w: WindowRecord | null | undefined): boolean {
+  const o = w?.outcomes
+  if (!o) return false
+  return (
+    (Number(o.deliverables) || 0) +
+      (Number(o.workspaceChanges) || 0) +
+      (Number(o.jobsSettled) || 0) +
+      (Number(o.tasksCompleted) || 0) +
+      (Number(o.workflowRuns) || 0) >
+    0
+  )
+}
+
 export function aggregate(samples: unknown, options: { cacheReadWeight?: number } = {}) {
   const safe: Sample[] = Array.isArray(samples) ? samples.filter(Boolean) : []
   const loads = safe.length
@@ -401,15 +414,7 @@ export function aggregate(samples: unknown, options: { cacheReadWeight?: number 
   // a completed task is not "abandoned" just because it used no tool calls.
   const abandonedRoot = abandonBase.filter((w) => {
     if (count(w.toolCalls) > 0) return false
-    const o = w.outcomes
-    if (!o) return true
-    const produced =
-      (Number(o.deliverables) || 0) +
-      (Number(o.workspaceChanges) || 0) +
-      (Number(o.jobsSettled) || 0) +
-      (Number(o.tasksCompleted) || 0) +
-      (Number(o.workflowRuns) || 0)
-    return produced === 0
+    return !hasProducedOutcome(w)
   }).length
 
   const withLoopError = windows.filter((w) => count(w.loopErrors) > 0).length
@@ -499,6 +504,7 @@ export function aggregate(samples: unknown, options: { cacheReadWeight?: number 
   // recorded before token capture existed and would dilute the per-load cost.
   const tokenWindows = windows.filter((w) => w.tokens && (Number(w.tokens.calls) || 0) > 0).length
   const tokensPerLoad = tokenWindows > 0 && tokens.calls > 0 ? billable / tokenWindows : null
+  const tokensPerCall = tokens.calls > 0 ? billable / tokens.calls : null
 
   // Explicit feedback replaces the text-correction heuristic where it exists:
   // ratings are first-class DSH events, editable and bound to a message id.
@@ -517,18 +523,7 @@ export function aggregate(samples: unknown, options: { cacheReadWeight?: number 
   const presets: Record<string, number> = Object.create(null)
   const agentKinds: Record<string, number> = Object.create(null)
   let compactions = 0
-  const withOutcome = (w: WindowRecord) => {
-    const o = w.outcomes
-    if (!o) return false
-    return (
-      (Number(o.deliverables) || 0) +
-        (Number(o.workspaceChanges) || 0) +
-        (Number(o.jobsSettled) || 0) +
-        (Number(o.tasksCompleted) || 0) +
-        (Number(o.workflowRuns) || 0) >
-      0
-    )
-  }
+  const withOutcome = (w: WindowRecord) => hasProducedOutcome(w)
   let outcomeWindows = 0
   let compactionWindows = 0
   for (const w of windows) {
@@ -578,6 +573,7 @@ export function aggregate(samples: unknown, options: { cacheReadWeight?: number 
     tokens,
     tokenWindows,
     tokensPerLoad: tokensPerLoad === null ? null : Math.round(tokensPerLoad),
+    tokensPerCall: tokensPerCall === null ? null : Math.round(tokensPerCall),
     billableTokens: Math.round(billable),
     open: loads - closed.length,
     loadOk,

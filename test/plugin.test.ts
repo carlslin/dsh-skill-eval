@@ -983,6 +983,7 @@ test('saved settings win over a profile snapshots object', async () => {
   })
 })
 
+<<<<<<< HEAD
 test('the report tool advertises the security view', () => {
   assert.ok(REPORT_PARAMETERS.properties.view.enum.includes('security'))
 })
@@ -1005,5 +1006,31 @@ test('documented token ranges match the registered hint and tool schemas', async
     within(estimate(registered.sections[0].text({})), [120, 140], 'promptHint')
     within(estimate(schema('skill_eval_report')), [300, 400], 'skill_eval_report')
     within(estimate(schema('skill_eval_review')), [200, 270], 'skill_eval_review')
+  })
+})
+
+test('slash commands support help, reset and trigger-draft', async () => {
+  await withDataDir(async (dataDir) => {
+    const { ctx, registered } = fakeCtx()
+    apply(ctx, { enabled: true, dataDir })
+    const cmd = registered.commands.find((item) => item.name === 'skill-eval')
+    assert.ok(cmd)
+
+    const help = await cmd.handler({ rawInput: 'help' })
+    assert.equal(help.kind, 'success')
+    assert.match(help.text, /\/skill-eval reset <skill>/)
+    assert.match(help.text, /\/skill-eval trigger-draft/)
+
+    const resetMissing = await cmd.handler({ rawInput: 'reset' })
+    assert.equal(resetMissing.kind, 'error')
+
+    const resetOk = await cmd.handler({ rawInput: 'reset pdf-tools' })
+    assert.equal(resetOk.kind, 'success')
+    assert.match(resetOk.text, /pdf-tools/)
+
+    const draft = await cmd.handler({ rawInput: 'trigger-draft' })
+    assert.equal(draft.kind, 'success')
+    assert.match(draft.text, /"cases"/)
+>>>>>>> 31fce25 (feat: accuracy fixes, model breakdown, auto edit detection, commands, compact snapshots and tail cache)
   })
 })

@@ -7,6 +7,7 @@ import path from 'node:path'
 import { checkInProcessReport } from './accept.ts'
 import { acceptanceFiles, renderAcceptance, runReport, type ReportDiagnostics } from './tools.ts'
 import { SETTINGS_FILE } from './settings.ts'
+import { suggestTriggerCases } from './trigger.ts'
 import type { Analyzer } from './report.ts'
 import type { Host, Json } from './types.ts'
 
@@ -28,7 +29,7 @@ export interface CommandResult {
 export function parseSkillEvalInput(rawInput: string): { keyword: string; rest: string; target: string } {
   const target = String(rawInput ?? '').trim()
   const keyword = target.toLowerCase()
-  if (keyword.startsWith('history ') || keyword.startsWith('impact ')) {
+  if (keyword.startsWith('history ') || keyword.startsWith('impact ') || keyword.startsWith('reset ')) {
     const view = keyword.split(' ')[0]
     return { keyword: view, rest: target.slice(view.length + 1).trim(), target }
   }
@@ -50,6 +51,49 @@ export async function handleSkillEvalCommand(
       manifestUrl: deps.manifestUrl,
       moduleVersion: deps.moduleVersion,
       diagnostics: deps.diagnostics,
+    }
+    if (keyword === 'help' || keyword === '-h' || keyword === '--help') {
+      return {
+        kind: 'success',
+        text: [
+          '',
+          '## /skill-eval commands',
+          '',
+          '- `/skill-eval` — cross-skill summary report',
+          '- `/skill-eval <skill>` — single-skill report',
+          '- `/skill-eval loop [skill | all]` — next guided optimization plan',
+          '- `/skill-eval mcp` — MCP server health & latency',
+          '- `/skill-eval runs` — recent sessions',
+          '- `/skill-eval turns` — per-turn saved boards',
+          '- `/skill-eval validity` — evidence coverage & limits',
+          '- `/skill-eval history <skill>` — chronological load history',
+          '- `/skill-eval impact <skill>` — before/after edit impact',
+          '- `/skill-eval trigger-draft` — starter trigger-audit cases JSON',
+          '- `/skill-eval reset <skill>` — append a reset marker (excludes older loads from scores)',
+          '- `/skill-eval config` — show effective settings',
+          '- `/skill-eval dev` — diagnostics & version skew',
+          '- `/skill-eval accept` — run in-process acceptance checks',
+          '',
+        ].join('\n'),
+      }
+    }
+    if (keyword === 'reset') {
+      if (!rest) return { kind: 'error', text: 'Usage: /skill-eval reset <skill>' }
+      const at = Date.now()
+      await analyzer.store.append({ t: 'reset', v: 1, at, skill: rest })
+      analyzer.invalidate()
+      return {
+        kind: 'success',
+        text: `\nReset marker recorded for \`${rest}\` at ${new Date(at).toISOString()}. Older loads are excluded from future scores (events.jsonl remains append-only).\n`,
+      }
+    }
+    if (keyword === 'trigger-draft') {
+      const report = await analyzer.build()
+      const cases = suggestTriggerCases(report.skills ?? [])
+      return {
+        kind: 'success',
+        text: `\n## Trigger audit draft (${cases.length} case(s))\n\n\`\`\`json\n${JSON.stringify({ cases }, null, 2)}\n\`\`\`\n`,
+      }
     }
     if (keyword === 'accept' || keyword === 'doctor') {
       const report = await analyzer.build()
@@ -124,7 +168,7 @@ export function registerSkillEvalCommand(
       const dispose = c.commands.register({
         name: 'skill-eval',
         description: 'show the skill execution report (scores, grades and cited fixes)',
-        input: { hint: '[skill-name]' },
+        input: { hint: '[skill | loop | mcp | runs | validity | reset <skill> | help]' },
         async handler(invocation: Host) {
           return handleSkillEvalCommand(analyzer, cfg, String(invocation.rawInput ?? '').trim(), getDeps())
         },

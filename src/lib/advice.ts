@@ -6,7 +6,7 @@
  * severity: 'critical' | 'warning' | 'info'
  */
 
-import { bootstrapCallRate, bootstrapRate } from './score.ts'
+import { bootstrapCallRate, bootstrapRate, hasProducedOutcome } from './score.ts'
 import { escapeMdInline } from './html.ts'
 import type { Stats } from './score.ts'
 import type { SecurityFinding, SecurityReport } from './security.ts'
@@ -396,7 +396,12 @@ export function buildAdvice({
   }
 
   const correctionGate = gate((w) => (w.corrections?.length ?? 0) > 0, 0.3)
-  if (stats.correctionRate !== null && stats.correctionRate > 0.3 && correctionGate.level !== 'none') {
+  if (
+    stats.feedbackTotal === 0 &&
+    stats.correctionRate !== null &&
+    stats.correctionRate > 0.3 &&
+    correctionGate.level !== 'none'
+  ) {
     out.push({
       id: 'user-corrections',
       severity: correctionGate.level === 'strong' ? 'critical' : 'info',
@@ -413,7 +418,9 @@ export function buildAdvice({
   // evicted windows censored): the noise gate must resample the same base.
   const roots = (windows ?? []).filter((w) => w && w.origin !== 'subagent')
   const abandonWindows = (roots.length > 0 ? roots : (windows ?? [])).filter((w) => w && w.closeReason !== 'evicted')
-  const abandonGate = gating ? gated(abandonWindows, (w) => (w.toolCalls || 0) === 0, 0.3, 400) : strong
+  const abandonGate = gating
+    ? gated(abandonWindows, (w) => (w.toolCalls || 0) === 0 && !hasProducedOutcome(w), 0.3, 400)
+    : strong
   const modality = sp?.modality ?? 'unknown'
   const advisory = modality === 'advisory' || modality === 'format'
   if (!advisory && stats.abandonRate !== null && stats.abandonRate > 0.3 && abandonGate.level !== 'none') {

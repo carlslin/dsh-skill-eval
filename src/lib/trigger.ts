@@ -200,7 +200,7 @@ export function judgeTriggers(
   const negative = cases.length - positive
   const passed = results.filter((item) => item.pass).length
   const tp = results.filter((item) => item.expect !== null && item.predicted === item.expect).length
-  const fp = results.filter((item) => item.expect === null && item.predicted !== null).length
+  const fp = results.filter((item) => item.predicted !== null && item.predicted !== item.expect).length
   // Precision covers both false positives from negative cases and wrong
   // positive labels; recall is the positive-case hit rate.
   const precisionValue = tp + fp > 0 ? Math.round((tp / (tp + fp)) * 1000) / 1000 : null
@@ -215,4 +215,41 @@ export function judgeTriggers(
     threshold: Math.max(0, threshold),
     margin,
   }
+}
+
+/**
+ * Generate starter trigger-audit cases from recorded skill descriptions and
+ * observed sibling-skill collisions so users can seed `cases.json` quickly.
+ */
+export function suggestTriggerCases(
+  skills: ReadonlyArray<{
+    skill: string
+    staticQuality?: { catalogDescription?: string; description?: string } | null
+    stats?: { siblings?: Record<string, number> } | null
+  }>,
+): TriggerCase[] {
+  const cases: TriggerCase[] = []
+  for (const entry of skills ?? []) {
+    if (!entry || typeof entry.skill !== 'string' || !entry.skill) continue
+    const desc = (entry.staticQuality?.catalogDescription || entry.staticQuality?.description || '').trim()
+    if (desc) {
+      const parts = triggerParts(desc)
+      const prompt = (parts.trigger || desc).slice(0, 140).trim()
+      if (prompt) cases.push({ name: `${entry.skill}:positive`, prompt, expect: entry.skill })
+      if (parts.anti) {
+        cases.push({ name: `${entry.skill}:anti`, prompt: parts.anti.slice(0, 140).trim(), expect: null })
+      }
+    }
+    const siblings = Object.entries(entry.stats?.siblings ?? {})
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 2)
+    for (const [sibling] of siblings) {
+      cases.push({
+        name: `${entry.skill}-vs-${sibling}`,
+        prompt: `Use ${entry.skill} instead of ${sibling}`,
+        expect: entry.skill,
+      })
+    }
+  }
+  return cases
 }

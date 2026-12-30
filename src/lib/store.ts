@@ -186,9 +186,11 @@ export class EventStore {
     // cached report without re-reading the whole store on every request.
     this.version = 0
     this.rotating = null
+    this.cache = null
   }
 
   private rotating: Promise<boolean> | null
+  private cache: { ino: number; size: number; records: StoredRecord[]; tail: string } | null
 
   /**
    * Bound the file outside the append lock so a slow multi-MB rewrite never
@@ -208,7 +210,10 @@ export class EventStore {
       } catch {
         return
       }
-      if (size > maxBytes) await rotateFile(file, maxBytes)
+      if (size > maxBytes) {
+        await rotateFile(file, maxBytes)
+        this.cache = null
+      }
     }).then(
       () => {
         if (this.rotating === pending) this.rotating = null
@@ -302,17 +307,66 @@ export class EventStore {
     return this.queue
   }
 
-  /** Read every parseable record; malformed lines from a crash are skipped. */
+  /**
+   * Read every parseable record; malformed lines from a crash are skipped.
+   * Uses an inode+size incremental tail cache so repeated reads after appends
+   * only parse newly written bytes.
+   */
   async readAll(): Promise<StoredRecord[]> {
+    let st: { ino: number; size: number }
+    try {
+      st = await fs.stat(this.file)
+    } catch (error) {
+      if (errorCode(error) === 'ENOENT') {
+        this.cache = null
+        return []
+      }
+      throw error
+    }
+    const cache = this.cache
+    if (cache && cache.ino === st.ino && st.size === cache.size) {
+      return [...cache.records]
+    }
+    if (cache && cache.ino === st.ino && st.size > cache.size) {
+      const length = st.size - cache.size
+      const buffer = Buffer.alloc(length)
+      const handle = await fs.open(this.file, 'r')
+      try {
+        await handle.read(buffer, 0, length, cache.size)
+      } finally {
+        await handle.close()
+      }
+      const chunk = cache.tail + buffer.toString('utf8')
+      const lines = chunk.split('\n')
+      const tail = lines.pop() ?? ''
+      const next = [...cache.records]
+      for (const line of lines) {
+        const trimmed = line.trim()
+        if (trimmed.length === 0) continue
+        try {
+          next.push(JSON.parse(trimmed))
+        } catch {
+          // torn write — ignore
+        }
+      }
+      this.cache = { ino: st.ino, size: st.size, records: next, tail }
+      return [...next]
+    }
     let raw: string
     try {
       raw = await fs.readFile(this.file, 'utf8')
     } catch (error) {
-      if (errorCode(error) === 'ENOENT') return []
+      if (errorCode(error) === 'ENOENT') {
+        this.cache = null
+        return []
+      }
       throw error
     }
+    const endsWithNewline = raw.length === 0 || raw.endsWith('\n')
+    const lines = raw.split('\n')
+    const tail = endsWithNewline ? '' : (lines.pop() ?? '')
     const out: StoredRecord[] = []
-    for (const line of raw.split('\n')) {
+    for (const line of lines) {
       const trimmed = line.trim()
       if (trimmed.length === 0) continue
       try {
@@ -321,7 +375,8 @@ export class EventStore {
         // torn write — ignore
       }
     }
-    return out
+    this.cache = { ino: st.ino, size: st.size, records: out, tail }
+    return [...out]
   }
 
   async size(): Promise<number> {
@@ -503,7 +558,20 @@ export interface FoldedSample {
  *   { t:'window', v:1, at, windowId, sessionId, skill, toolCalls, errors,
  *     errorNames[], corrections[], otherSkills[], turnEnded, truncated }
  */
+/** Latest append-only reset timestamp per skill (`t: 'reset'`). */
+export function latestResetBySkill(records: readonly StoredRecord[]): Map<string, number> {
+  const resets = new Map<string, number>()
+  for (const r of records) {
+    if (!r || r.t !== 'reset' || typeof r.skill !== 'string' || !Number.isFinite(Number(r.at))) continue
+    const at = Number(r.at)
+    const prev = resets.get(r.skill)
+    if (prev === undefined || at > prev) resets.set(r.skill, at)
+  }
+  return resets
+}
+
 export function foldSamples(records: readonly StoredRecord[]) {
+  const resets = latestResetBySkill(records)
   const byWindow = new Map<string, StoredRecord>()
   for (const r of records) {
     if (r && r.t === 'window' && typeof r.windowId === 'string') byWindow.set(r.windowId, r)
@@ -515,6 +583,8 @@ export function foldSamples(records: readonly StoredRecord[]) {
   const seenInvocations = new Set<string>()
   for (const r of records) {
     if (!r || r.t !== 'skill' || typeof r.skill !== 'string') continue
+    const resetAt = resets.get(r.skill)
+    if (resetAt !== undefined && Number.isFinite(Number(r.at)) && Number(r.at) < resetAt) continue
     if (r.via === 'invocation') {
       const key = `${r.sessionId ?? ''}|${r.callId ?? ''}`
       if (seenInvocations.has(key)) continue

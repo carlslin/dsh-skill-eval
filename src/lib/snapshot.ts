@@ -91,6 +91,36 @@ export function renderTurnReportsMarkdown(
   return lines.join('\n')
 }
 
+/**
+ * Compact per-turn payload: keeps only the settled turn's skills and summary
+ * counters instead of duplicating the entire full report (steps, runs, etc.)
+ * into every `reports/turns/*.json` file.
+ */
+export function compactTurnSnapshot(report: Report, turnEntry: TurnEntry) {
+  const names = Array.isArray(turnEntry.skills) && turnEntry.skills.length > 0 ? new Set(turnEntry.skills) : null
+  const picked = (report.skills ?? []).filter((entry) => (names ? names.has(entry.skill) : true))
+  const skills = (names ? picked : picked.slice(0, 6)).map((entry) => ({
+    skill: entry.skill,
+    score: entry.score,
+    stats: {
+      loads: entry.stats?.loads ?? 0,
+      closed: entry.stats?.closed ?? 0,
+      errRate: entry.stats?.errRate ?? null,
+      correctionRate: entry.stats?.correctionRate ?? null,
+      abandonRate: entry.stats?.abandonRate ?? null,
+      tokensPerLoad: entry.stats?.tokensPerLoad ?? null,
+    },
+    topAdvice: (entry.topAdvice ?? []).slice(0, 3),
+  }))
+  return {
+    generatedAt: report.generatedAt,
+    turn: turnEntry,
+    totals: report.totals,
+    scoring: report.scoring,
+    skills,
+  }
+}
+
 export function createSnapshots({
   analyzer,
   dir,
@@ -196,7 +226,10 @@ export function createSnapshots({
           await ensurePrivateDir(turnsDir)
           for (const turnEntry of turnEntries) {
             const slug = turnSlug(turnEntry)
-            await writeAtomic(path.join(turnsDir, `${slug}.json`), JSON.stringify(report, null, 2))
+            await writeAtomic(
+              path.join(turnsDir, `${slug}.json`),
+              JSON.stringify(compactTurnSnapshot(report, turnEntry), null, 2),
+            )
             await writeAtomic(path.join(turnsDir, `${slug}.md`), markdown)
           }
           const keep = keepCount()

@@ -3,7 +3,13 @@ import assert from 'node:assert/strict'
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { createSnapshots, listTurnReports, renderTurnReportsMarkdown, turnSlug } from '../src/lib/snapshot.ts'
+import {
+  compactTurnSnapshot,
+  createSnapshots,
+  listTurnReports,
+  renderTurnReportsMarkdown,
+  turnSlug,
+} from '../src/lib/snapshot.ts'
 import type { Report } from '../src/lib/report.ts'
 import { partial } from './helpers.ts'
 
@@ -285,6 +291,47 @@ test('turn reports can be disabled without touching the latest snapshot', async 
     assert.equal((await listTurnReports(dir)).length, 0)
     const latest = await readFile(path.join(dir, 'latest.json'), 'utf8')
     assert.match(latest, /pdf-tools/)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('per-turn json snapshots omit bulky report arrays', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'skill-eval-turns-compact-'))
+  const rich = partial<Report>({
+    ...TURN_REPORT,
+    steps: Array.from({ length: 20 }, (_, i) => ({
+      at: i,
+      sessionId: 'session-abcdef123456',
+      turn: 7,
+      step: i,
+      durationMs: 100,
+      toolCalls: 1,
+      errors: 0,
+      mcpCalls: 0,
+      mcpErrors: 0,
+      loopErrors: 0,
+      skills: ['pdf-tools'],
+      tokens: { input: 10, output: 5, cacheRead: 0, calls: 1 },
+      errorNames: [],
+      closeReason: 'next-step',
+      score: { total: 100, grade: 'A', penalties: [] },
+    })),
+    runs: [{ sessionId: 'session-abcdef123456', loads: 1, toolCalls: 2, errors: 0, skills: ['pdf-tools'] }],
+  })
+  try {
+    const snapshots = createSnapshots({ analyzer: fakeAnalyzer(rich), dir, debounceMs: 1, turnReports: true })
+    await snapshots.writeNow()
+    const rawTurn = await readFile(path.join(dir, 'turns', 'session-abcdef123456-t7.json'), 'utf8')
+    const rawLatest = await readFile(path.join(dir, 'latest.json'), 'utf8')
+    const parsed = JSON.parse(rawTurn)
+    assert.equal(parsed.steps, undefined)
+    assert.equal(parsed.runs, undefined)
+    assert.equal(parsed.turnLoads, undefined)
+    assert.ok(rawTurn.length < rawLatest.length, 'turn snapshot should be smaller than latest.json')
+    const direct = compactTurnSnapshot(rich, rich.turnLoads[0])
+    assert.equal(direct.skills.length, 1)
+    assert.equal(direct.skills[0].skill, 'pdf-tools')
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

@@ -529,7 +529,20 @@ export function apply(ctx: Host, config: PluginConfig): void {
         res.end('cross-site report read rejected')
         return
       }
-      const report = await analyzer.build()
+      let sinceMs: number | undefined
+      try {
+        const rawUrl = typeof req?.url === 'string' ? req.url : ''
+        const qIndex = rawUrl.indexOf('?')
+        if (qIndex !== -1) {
+          const days = Number(new URLSearchParams(rawUrl.slice(qIndex + 1)).get('sinceDays'))
+          if (Number.isFinite(days) && days > 0 && days <= 3650) {
+            sinceMs = Date.now() - days * 86_400_000
+          }
+        }
+      } catch {
+        // ignore malformed query strings
+      }
+      const report = await analyzer.build(sinceMs !== undefined ? { sinceMs } : {})
       res.writeHead(200, {
         'content-type': 'application/json; charset=utf-8',
         'cache-control': 'no-store',
@@ -549,7 +562,20 @@ export function apply(ctx: Host, config: PluginConfig): void {
           res.end('cross-site board read rejected')
           return
         }
-        const report = await analyzer.build()
+        let sinceMs: number | undefined
+        try {
+          const rawUrl = typeof req?.url === 'string' ? req.url : ''
+          const qIndex = rawUrl.indexOf('?')
+          if (qIndex !== -1) {
+            const days = Number(new URLSearchParams(rawUrl.slice(qIndex + 1)).get('sinceDays'))
+            if (Number.isFinite(days) && days > 0 && days <= 3650) {
+              sinceMs = Date.now() - days * 86_400_000
+            }
+          }
+        } catch {
+          // ignore malformed query strings
+        }
+        const report = await analyzer.build(sinceMs !== undefined ? { sinceMs } : {})
         const lang = resolveLang(req.headers?.['accept-language'], requestLang(req))
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
         res.end(renderHtml(report, { base: pageBase, lang }))
@@ -780,7 +806,20 @@ export function apply(ctx: Host, config: PluginConfig): void {
                   await handleConfig(req, res, url)
                   return
                 }
-                const report = await analyzer.build()
+                let sinceMs: number | undefined
+                try {
+                  const rawUrl = typeof req?.url === 'string' ? req.url : ''
+                  const qIndex = rawUrl.indexOf('?')
+                  if (qIndex !== -1) {
+                    const days = Number(new URLSearchParams(rawUrl.slice(qIndex + 1)).get('sinceDays'))
+                    if (Number.isFinite(days) && days > 0 && days <= 3650) {
+                      sinceMs = Date.now() - days * 86_400_000
+                    }
+                  }
+                } catch {
+                  // ignore malformed query strings
+                }
+                const report = await analyzer.build(sinceMs !== undefined ? { sinceMs } : {})
                 const lang = resolveLang(req.headers?.['accept-language'], url.searchParams.get('lang'))
                 res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
                 res.end(renderHtml(report, { base, lang }))

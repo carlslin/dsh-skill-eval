@@ -64,7 +64,8 @@ export function buildHistory(records: readonly StoredRecord[], skill: string) {
  * Edits without a timestamp or without two closed loads on a side are
  * inconclusive rather than silently "improved".
  */
-export function buildImpact(records: readonly StoredRecord[], skill: string) {
+export function buildImpact(records: readonly StoredRecord[], skill: string, options: { minSamples?: number } = {}) {
+  const minimum = Math.max(1, Number(options.minSamples) || 2)
   const group = foldSamples(records).find((item) => item.skill === skill)
   const samples = group ? group.samples : []
   const edits = records
@@ -77,7 +78,7 @@ export function buildImpact(records: readonly StoredRecord[], skill: string) {
     const rateOf = (list: FoldedSample[]) => rate(list, (sample) => !sample.ok || (sample.window?.errors ?? 0) > 0)
     const beforeRate = rateOf(before)
     const afterRate = rateOf(after)
-    const enough = before.length >= 2 && after.length >= 2
+    const enough = before.length >= minimum && after.length >= minimum
     let verdict = 'inconclusive'
     let delta: number | null = null
     if (enough && beforeRate !== null && afterRate !== null) {
@@ -97,10 +98,10 @@ export function buildImpact(records: readonly StoredRecord[], skill: string) {
         ? `error rate ${beforeRate === null ? '—' : Math.round(beforeRate * 100) + '%'} → ${
             afterRate === null ? '—' : Math.round(afterRate * 100) + '%'
           } (${before.length} / ${after.length} loads)`
-        : `needs 2 closed loads on each side (have ${before.length} / ${after.length})`,
+        : `needs ${minimum} closed loads on each side (have ${before.length} / ${after.length})`,
     }
   })
-  return { skill, edits: edits.length, comparisons }
+  return { skill, edits: edits.length, minSamples: minimum, comparisons }
 }
 
 export function renderHistoryMarkdown(history: ReturnType<typeof buildHistory> | null | undefined): string {
@@ -126,10 +127,36 @@ export function renderHistoryMarkdown(history: ReturnType<typeof buildHistory> |
   return lines.join('\n')
 }
 
-export function renderImpactMarkdown(impact: ReturnType<typeof buildImpact> | null | undefined): string {
+export interface ScoreImpactSummary {
+  before: { score: number | null; loads: number }
+  after: { score: number | null; loads: number }
+  delta: number | null
+  significant: boolean
+  direction: 'improved' | 'regressed' | 'flat' | 'insufficient'
+  dimension: string | null
+  hypothesis: string | null
+}
+
+export function renderImpactMarkdown(
+  impact: ReturnType<typeof buildImpact> | null | undefined,
+  scoreImpact?: ScoreImpactSummary | null,
+): string {
   if (!impact || impact.edits === 0)
     return `No screened edit recorded for \`${escapeMdCell(impact?.skill ?? '?')}\` yet. Use skill_eval_review before changing it.`
   const lines = [`## Edit impact — \`${escapeMdCell(impact.skill)}\``, '', `${impact.edits} screened edit(s)`, '']
+  if (scoreImpact) {
+    const beforeScore = scoreImpact.before.score === null ? '—' : scoreImpact.before.score.toFixed(1)
+    const afterScore = scoreImpact.after.score === null ? '—' : scoreImpact.after.score.toFixed(1)
+    const deltaText =
+      scoreImpact.delta === null ? '—' : `${scoreImpact.delta > 0 ? '+' : ''}${scoreImpact.delta.toFixed(1)}`
+    lines.push('### Overall score impact (latest edit)')
+    lines.push(
+      `- score: ${beforeScore} (${scoreImpact.before.loads} load(s)) → ${afterScore} (${scoreImpact.after.loads} load(s)), Δ ${deltaText} — ${scoreImpact.significant ? scoreImpact.direction : 'not significant yet'}`,
+    )
+    if (scoreImpact.dimension) lines.push(`- dimension: ${escapeMdCell(scoreImpact.dimension)}`)
+    if (scoreImpact.hypothesis) lines.push(`- hypothesis: ${escapeMdCell(scoreImpact.hypothesis)}`)
+    lines.push('')
+  }
   for (const comparison of impact.comparisons) {
     const when = formatTimestamp(comparison.at)
     lines.push(`### ${when} · ${comparison.dimension ?? 'unspecified'} · ${comparison.verdict}`)
@@ -142,6 +169,9 @@ export function renderImpactMarkdown(impact: ReturnType<typeof buildImpact> | nu
     }
     lines.push('')
   }
-  lines.push('Judgement rule: only ≥2 closed loads on each side and a >15pp delta counts as improved/degraded.')
+  const minLoads = impact.minSamples ?? 2
+  lines.push(
+    `Judgement rule: only ≥${minLoads} closed loads on each side and a >15pp delta counts as improved/degraded.`,
+  )
   return lines.join('\n')
 }

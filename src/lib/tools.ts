@@ -154,6 +154,7 @@ export async function runReport(
     maxAdvice?: number
     editBudgetMax?: number
     pruneMinLoads?: number
+    minSamples?: number
   },
   deps: ReportDeps,
 ): Promise<string> {
@@ -204,8 +205,12 @@ export async function runReport(
       const history = buildHistory(records, skill)
       return format === 'json' ? JSON.stringify(history, null, 2) : renderHistoryMarkdown(history)
     }
-    const impact = buildImpact(records, skill)
-    return format === 'json' ? JSON.stringify(impact, null, 2) : renderImpactMarkdown(impact)
+    const impact = buildImpact(records, skill, { minSamples: config.minSamples ?? 2 })
+    const entry = await analyzer.buildOne(skill)
+    const scoreImpact = entry?.editImpact ?? null
+    return format === 'json'
+      ? JSON.stringify({ ...impact, scoreImpact }, null, 2)
+      : renderImpactMarkdown(impact, scoreImpact)
   }
   if (view === 'validity') {
     const report = await analyzer.build()

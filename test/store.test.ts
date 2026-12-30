@@ -1,9 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { appendFile, chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, utimes } from 'node:fs/promises'
+import { appendFile, chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { EventStore } from '../src/lib/store.ts'
+import { EventStore, foldSamples } from '../src/lib/store.ts'
 
 async function withStore<T>(
   fn: (store: EventStore, dir: string) => Promise<T>,
@@ -294,4 +294,36 @@ test('a failed rotation keeps the error and does not wipe a successful append', 
     },
     { maxBytes: 800 },
   )
+})
+
+test('incremental readAll cache matches fresh reads and survives mutation and truncation', async () => {
+  await withStore(async (store) => {
+    await store.append({ t: 'skill', at: 1, sessionId: 's', skill: 'a', callId: 'c1', ok: true })
+    const first = await store.readAll()
+    assert.equal(first.length, 1)
+    // Mutating the returned array must not corrupt the cached snapshot.
+    first.push({ t: 'fake', at: 999 })
+    await store.append({ t: 'skill', at: 2, sessionId: 's', skill: 'a', callId: 'c2', ok: true })
+    const second = await store.readAll()
+    assert.equal(second.length, 2)
+    const fresh = new EventStore(store.dir)
+    assert.deepEqual(second, await fresh.readAll())
+    // External truncation must invalidate the cache.
+    await writeFile(store.file, '', 'utf8')
+    assert.deepEqual(await store.readAll(), [])
+  })
+})
+
+test('foldSamples excludes loads older than the latest append-only reset marker', () => {
+  const folded = foldSamples([
+    { t: 'skill', at: 100, sessionId: 's', skill: 'alpha', callId: 'c1', ok: true },
+    { t: 'reset', at: 200, skill: 'alpha' },
+    { t: 'skill', at: 300, sessionId: 's', skill: 'alpha', callId: 'c2', ok: true },
+    { t: 'skill', at: 150, sessionId: 's', skill: 'beta', callId: 'c3', ok: true },
+  ])
+  const alpha = folded.find((item) => item.skill === 'alpha')
+  const beta = folded.find((item) => item.skill === 'beta')
+  assert.equal(alpha?.samples.length, 1)
+  assert.equal(alpha?.samples[0].at, 300)
+  assert.equal(beta?.samples.length, 1)
 })

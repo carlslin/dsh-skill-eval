@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { judgeTriggers, tokens, triggerParts } from '../src/lib/trigger.ts'
+import { judgeTriggers, suggestTriggerCases, tokens, triggerParts } from '../src/lib/trigger.ts'
 
 const SKILLS = [
   {
@@ -61,10 +61,41 @@ test('a positive case fails when the expected skill does not win', () => {
   assert.equal(audit.results[0].predicted, 'code-review')
 })
 
+test('positive-only wrong predictions count as false positives in precision', () => {
+  const allWrong = judgeTriggers([{ prompt: 'review my pull request', expect: 'pdf-tools' }], SKILLS)
+  assert.equal(allWrong.precision, 0)
+  assert.equal(allWrong.recall, 0)
+
+  const mixed = judgeTriggers(
+    [
+      { prompt: 'convert this PDF file to text', expect: 'pdf-tools' },
+      { prompt: 'review my pull request', expect: 'pdf-tools' },
+    ],
+    SKILLS,
+  )
+  assert.equal(mixed.precision, 0.5)
+  assert.equal(mixed.recall, 0.5)
+})
+
 test('empty cases produce a zero audit without throwing', () => {
   const audit = judgeTriggers([], SKILLS)
   assert.equal(audit.results.length, 0)
   assert.equal(audit.accuracy, 0)
   assert.equal(audit.precision, null)
   assert.equal(audit.recall, null)
+})
+
+test('suggestTriggerCases builds positive, anti-trigger and sibling drafts', () => {
+  const cases = suggestTriggerCases([
+    {
+      skill: 'pdf-tools',
+      staticQuality: {
+        catalogDescription: 'Use when converting PDF files. Do not use for Word docs.',
+      },
+      stats: { siblings: { 'doc-tools': 3 } },
+    },
+  ])
+  assert.ok(cases.some((c) => c.expect === 'pdf-tools' && /PDF/i.test(c.prompt)))
+  assert.ok(cases.some((c) => c.expect === null && /Word/i.test(c.prompt)))
+  assert.ok(cases.some((c) => c.name === 'pdf-tools-vs-doc-tools'))
 })

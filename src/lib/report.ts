@@ -525,20 +525,34 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
 
   type Report = Awaited<ReturnType<typeof compute>>
 
-  async function build(options: { skill?: string } = {}): Promise<Report> {
+  async function build(options: { skill?: string; sinceMs?: number } = {}): Promise<Report> {
     // The panel polls and each turn strip asks once; reuse the last report while
     // the store has not changed (EventStore.version) and settings are unchanged.
     const stamp = await store.stamp()
-    if (!options.skill && reportCache && reportCache.stamp === stamp && Date.now() - reportCache.at < 2000) {
+    const hasFilter =
+      Boolean(options.skill) || (typeof options.sinceMs === 'number' && Number.isFinite(options.sinceMs))
+    if (!hasFilter && reportCache && reportCache.stamp === stamp && Date.now() - reportCache.at < 2000) {
       return reportCache.report
     }
     const report = await compute(options)
-    if (!options.skill) reportCache = { stamp, at: Date.now(), report }
+    if (!hasFilter) reportCache = { stamp, at: Date.now(), report }
     return report
   }
 
-  async function compute(options: { skill?: string }) {
-    const records = await store.readAll()
+  async function compute(options: { skill?: string; sinceMs?: number }) {
+    const allRecords = await store.readAll()
+    const sinceMs = typeof options.sinceMs === 'number' && Number.isFinite(options.sinceMs) ? options.sinceMs : null
+    const records =
+      sinceMs === null
+        ? allRecords
+        : allRecords.filter(
+            (record) =>
+              record &&
+              (record.t === 'edit' ||
+                record.t === 'static' ||
+                !Number.isFinite(Number(record.at)) ||
+                Number(record.at) >= sinceMs),
+          )
     const folded = foldSamples(records)
     const weights = normalizeWeights(config.weights)
     const thresholds = resolveThresholds(config.thresholds)
@@ -630,6 +644,31 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
       })
       const exploration = explorationDirective(skillEdits, { window: config.noveltyWindow ?? 2 })
       const modelMix = modelMixOf(stats.models)
+      const byModel = new Map<string, FoldedSample[]>()
+      for (const sample of group.samples) {
+        const m = sample.window?.model
+        if (!m || (!m.provider && !m.model)) continue
+        const key = [m.provider, m.model].filter((x) => typeof x === 'string' && x).join('/')
+        if (!key) continue
+        const bucket = byModel.get(key) ?? []
+        bucket.push(sample)
+        byModel.set(key, bucket)
+      }
+      const modelBreakdown = [...byModel.entries()]
+        .map(([model, subset]) => {
+          const mStats = aggregate(subset, { cacheReadWeight })
+          const mScore = scoreSamples(subset)
+          return {
+            model,
+            loads: mStats.loads,
+            score: mScore.total,
+            grade: mScore.grade,
+            errRate: mStats.errRate,
+            tokensPerLoad: mStats.tokensPerLoad,
+          }
+        })
+        .sort((a, b) => b.loads - a.loads)
+        .slice(0, 8)
       entries.push({
         skill: group.skill,
         modelMix,
@@ -645,6 +684,7 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
         security: sp?.security ?? null,
         score,
         trend,
+        modelBreakdown,
         editImpact,
         editHistory,
         advice,

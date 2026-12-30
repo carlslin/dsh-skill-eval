@@ -1,6 +1,7 @@
 import { stat as statFile } from 'node:fs/promises'
 import path from 'node:path'
 import { checkReferences } from './integrity.ts'
+import { hashHex } from './random.ts'
 import { isCorrection, staticProfile } from './score.ts'
 import type { SkillSummary } from './score.ts'
 import type { EventStore } from './store.ts'
@@ -311,6 +312,52 @@ export function createRecorder(
     void promise.finally(() => pendingStatics.delete(promise))
   }
 
+  // Track static profile fingerprints so manual (unreviewed) edits still drop
+  // an `edit` boundary into the ledger for before/after impact comparisons.
+  const EDIT_DEDUPE_MS = 600_000
+  const lastStaticFingerprint = new Map<string, string>()
+  const lastEditAt = new Map<string, number>()
+  let seededFingerprints = false
+
+  function fingerprintOf(profile: {
+    catalogDescription?: string
+    bodyLines?: number
+    sectionCount?: number
+    failedChecks?: Array<{ id?: string }>
+  }): string {
+    const failed = (profile.failedChecks ?? [])
+      .map((check) => String(check.id ?? ''))
+      .filter(Boolean)
+      .sort()
+    return hashHex(
+      JSON.stringify({
+        catalogDescription: profile.catalogDescription ?? '',
+        bodyLines: profile.bodyLines ?? 0,
+        sectionCount: profile.sectionCount ?? 0,
+        failed,
+      }),
+    )
+  }
+
+  async function ensureFingerprintSeed(): Promise<void> {
+    if (seededFingerprints) return
+    seededFingerprints = true
+    try {
+      const records = await store.readAll()
+      for (const record of records) {
+        if (!record || typeof record.skill !== 'string') continue
+        if (record.t === 'static' && record.static && typeof record.static === 'object') {
+          lastStaticFingerprint.set(record.skill, fingerprintOf(record.static as Parameters<typeof fingerprintOf>[0]))
+        } else if (record.t === 'edit' && Number.isFinite(Number(record.at))) {
+          const prev = lastEditAt.get(record.skill) ?? 0
+          if (Number(record.at) > prev) lastEditAt.set(record.skill, Number(record.at))
+        }
+      }
+    } catch {
+      // seeding is best effort
+    }
+  }
+
   function persist(w: LiveWindow | undefined, closeReason: string): void {
     if (!w) return
     w.flushed = true
@@ -557,10 +604,32 @@ export function createRecorder(
         catalogComplete: catalog?.complete ?? resolved?.catalogComplete,
       })
       if (!profile) return
+      await ensureFingerprintSeed()
+      const fingerprint = fingerprintOf(profile)
+      const prevFingerprint = lastStaticFingerprint.get(skill)
+      const now = nowMs()
+      if (prevFingerprint && prevFingerprint !== fingerprint) {
+        const recentEdit = lastEditAt.get(skill) ?? 0
+        if (now - recentEdit > EDIT_DEDUPE_MS) {
+          lastEditAt.set(skill, now)
+          await store.append({
+            t: 'edit',
+            v: 1,
+            at: now,
+            skill,
+            hypothesis: 'auto-detected skill change (unreviewed)',
+            verdict: 'unreviewed',
+            dimension: 'static',
+            reasons: [],
+            diffHash: fingerprint,
+          })
+        }
+      }
+      lastStaticFingerprint.set(skill, fingerprint)
       await store.append({
         t: 'static',
         v: 1,
-        at: nowMs(),
+        at: now,
         skill,
         source: profile.source,
         static: profile,
