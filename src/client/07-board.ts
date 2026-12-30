@@ -163,6 +163,7 @@ function BoardPanel() {
   const mounted = useRef(true)
   const [configOpen, setConfigOpen] = useState(false)
   const configOpenerRef = useRef<Element | null>(null)
+  const configDialogRef = useRef<HTMLDivElement | null>(null)
   useEffect(() => {
     ensureReport()
     return () => {
@@ -176,6 +177,9 @@ function BoardPanel() {
   // denied there), so the dialog is the entry point that always works.
   useEffect(() => {
     if (!configOpen) return undefined
+    if (configDialogRef.current && typeof configDialogRef.current.focus === 'function') {
+      configDialogRef.current.focus()
+    }
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setConfigOpen(false)
     }
@@ -198,6 +202,8 @@ function BoardPanel() {
   const modelFilter = state.modelFilter || ''
   const timeRange: TimeRange = state.timeRange || 'all'
   const chartsCollapsed = state.chartsCollapsed === true
+  const showModelMatrix = state.showModelMatrix === true
+  const showUnusedCatalog = state.showUnusedCatalog === true
   const copy = async () => {
     // Before the first load there is nothing to hand over; copying empty text
     // and reporting success is worse than a disabled button.
@@ -221,21 +227,37 @@ function BoardPanel() {
     store.set((current) => ({ ...current, timeRange: next }))
     load()
   }
-  // The dialog declares aria-modal, so Tab must not walk into the board behind it.
+  // The dialog declares aria-modal, so Tab / Shift+Tab must not walk into the board behind it.
   const trapFocus = (event: import('react').KeyboardEvent<HTMLElement>) => {
     if (event.key !== 'Tab') return
+    const root = event.currentTarget
     const focusable = [
-      ...event.currentTarget.querySelectorAll<HTMLElement>(
-        'button,[href],input,select,textarea,[tabindex]:not([tabindex="-1"])',
-      ),
-    ].filter((node) => !(node as HTMLButtonElement).disabled && node.offsetParent !== null)
-    if (focusable.length === 0) return
+      ...root.querySelectorAll<HTMLElement>('button,[href],input,select,textarea,[tabindex]:not([tabindex="-1"])'),
+    ].filter(
+      (node) =>
+        !(node as HTMLButtonElement).disabled &&
+        !node.hidden &&
+        !node.closest('[hidden]') &&
+        (typeof getComputedStyle !== 'function' ||
+          (getComputedStyle(node).display !== 'none' && getComputedStyle(node).visibility !== 'hidden')),
+    )
+    if (focusable.length === 0) {
+      event.preventDefault()
+      root.focus()
+      return
+    }
     const first = focusable[0]
     const last = focusable[focusable.length - 1]
-    if (event.shiftKey && document.activeElement === first) {
+    const active = document.activeElement
+    if (!root.contains(active) || active === root) {
+      event.preventDefault()
+      ;(event.shiftKey ? last : first).focus()
+      return
+    }
+    if (event.shiftKey && active === first) {
       event.preventDefault()
       last.focus()
-    } else if (!event.shiftKey && document.activeElement === last) {
+    } else if (!event.shiftKey && active === last) {
       event.preventDefault()
       first.focus()
     }
@@ -341,6 +363,7 @@ function BoardPanel() {
           h(
             'button',
             { type: 'button', className: 'sev-btn sev-btn--ghost', onClick: copyJson, disabled: !data },
+            h(CodeIcon, { size: 13 }),
             h(
               'span',
               { role: 'status', 'aria-live': 'polite' },
@@ -457,6 +480,17 @@ function BoardPanel() {
         ? h('div', { className: 'sev-error' }, t.storeError + ': ' + data.totals.storeError)
         : null,
       state.view === 'skills' && rankingNote ? h('div', { className: 'sev-note' }, rankingNote) : null,
+      state.view === 'skills' &&
+        data &&
+        data.catalog &&
+        ((data.catalog.totalSkills || 0) > 0 || data.catalog.scanStatus === 'failed')
+        ? h(CatalogAuditBar, {
+            catalog: data.catalog,
+            t,
+            expanded: showUnusedCatalog,
+            onToggle: () => store.set((current) => ({ ...current, showUnusedCatalog: !current.showUnusedCatalog })),
+          })
+        : null,
       state.view === 'skills'
         ? h(
             'div',
@@ -545,7 +579,33 @@ function BoardPanel() {
               },
               t.onlyActionable + ' (' + fixable + ')',
             ),
+            allModels.length >= 2
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'sev-chip' + (showModelMatrix ? ' sev-chip--on' : ''),
+                    'aria-pressed': showModelMatrix,
+                    onClick: () => store.set((current) => ({ ...current, showModelMatrix: !current.showModelMatrix })),
+                  },
+                  t.modelMatrix + ' (' + allModels.length + ')',
+                )
+              : null,
           )
+        : null,
+      state.view === 'skills' && showModelMatrix && allModels.length >= 2
+        ? h(ModelMatrixCard, {
+            skills: visibleSkills,
+            models: (() => {
+              const head = allModels.slice(0, 6)
+              if (modelFilter && !head.includes(modelFilter) && allModels.includes(modelFilter)) {
+                return [...head.slice(0, 5), modelFilter]
+              }
+              return head
+            })(),
+            totalModels: allModels.length,
+            t,
+          })
         : null,
       h(
         'div',
@@ -624,6 +684,8 @@ function BoardPanel() {
               role: 'dialog',
               'aria-modal': 'true',
               'aria-label': t.config,
+              ref: configDialogRef,
+              tabIndex: -1,
               onKeyDown: trapFocus,
             },
             h(
@@ -646,7 +708,6 @@ function BoardPanel() {
                     onClick: () => setConfigOpen(false),
                     'aria-label': t.close,
                     title: t.close,
-                    autoFocus: true,
                   },
                   h(CloseIcon, { size: 14 }),
                 ),
@@ -660,27 +721,16 @@ function BoardPanel() {
 }
 
 const PANEL_STYLES = [
-  '.sev-panel{height:100%;overflow:auto;box-sizing:border-box;padding:20px 24px 32px;color:var(--dsw-alias-label-primary, #18181b);font-size:13px;line-height:1.5;background:var(--dsw-alias-bg-layer-2, #fafafa)}',
+  '.sev-panel{height:100%;overflow:auto;box-sizing:border-box;padding:20px 24px 32px;color:var(--dsw-alias-label-primary, #18181b);font-size:13px;line-height:1.5;background:var(--dsw-alias-bg-base, var(--dsw-alias-bg-layer-1, #fafafa))}',
   '.sev-panel-inner{width:100%;max-width:1080px;min-width:0;margin:0 auto;display:flex;flex-direction:column;gap:12px}',
   '.sev-panel .sev-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}',
   '.sev-panel .sev-tabs{margin-top:0}',
-  '.sev-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border:1px solid var(--dsw-alias-border-l1, #e4e4e7);border-radius:10px;background:var(--dsw-alias-bg-layer-1, #ffffff);overflow:hidden}',
-  '.sev-kpi{display:flex;flex-direction:column;gap:4px;padding:12px 16px;border-right:1px solid var(--dsw-alias-border-l1, #e4e4e7);min-width:0}',
-  '.sev-kpi:last-child{border-right:none}',
-  '.sev-kpi span{font-size:11.5px;font-weight:500;color:var(--dsw-alias-label-secondary, #52525b);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
-  '.sev-kpi b{font-size:20px;font-weight:700;line-height:1.2;letter-spacing:-0.025em;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-primary, #18181b)}',
+  '.sev-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border:1px solid var(--dsw-alias-border-l2, #e4e4e7);border-radius:10px;background:var(--dsw-alias-bg-layer-1, #ffffff);overflow:hidden}',
   '.sev-filterbar{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:4px 0 0}',
   '.sev-search-wrap{position:relative;flex:1;min-width:180px;display:flex;align-items:center}',
   '.sev-search-wrap svg{position:absolute;left:10px;color:var(--dsw-alias-label-secondary, #52525b);pointer-events:none}',
-  '.sev-search{width:100%;height:30px;padding:0 10px 0 30px;border:1px solid var(--dsw-alias-border-l1, #e4e4e7);border-radius:6px;background:var(--dsw-alias-bg-layer-1, #ffffff);color:inherit;font:inherit;font-size:12px;box-sizing:border-box}',
-  '.sev-search:focus-visible{outline:2px solid var(--dsw-alias-brand-primary, #4d6bfe);outline-offset:1px}',
-  '.sev-seg-group{display:inline-flex;align-items:center;padding:2px;border-radius:6px;background:var(--dsw-alias-bg-layer-1, #ffffff);border:1px solid var(--dsw-alias-border-l1, #e4e4e7);gap:2px}',
-  '.sev-filterbar .sev-chip,.sev-charts-head .sev-chip,.sev-step-filters .sev-chip,.sev-presets .sev-chip{height:30px;padding:0 10px;border:1px solid var(--dsw-alias-border-l1, #e4e4e7);border-radius:6px;background:var(--dsw-alias-bg-layer-1, #ffffff);color:var(--dsw-alias-label-secondary, #52525b);font:inherit;font-size:12px;font-weight:500;cursor:pointer;white-space:nowrap;transition:background .12s,border-color .12s,color .12s}',
-  '.sev-charts-head .sev-chip{height:26px;font-size:11.5px;background:transparent}',
-  '.sev-filterbar .sev-chip:hover,.sev-charts-head .sev-chip:hover,.sev-step-filters .sev-chip:hover,.sev-presets .sev-chip:hover{color:var(--dsw-alias-label-primary, #18181b);border-color:var(--dsw-alias-border-l2, #d4d4d8)}',
-  '.sev-seg-group .sev-chip{border-color:transparent;border-radius:4px;height:24px;padding:0 8px;background:transparent}',
-  '.sev-filterbar .sev-chip--on,.sev-charts-head .sev-chip--on,.sev-step-filters .sev-chip--on,.sev-presets .sev-chip--on{border-color:var(--dsw-alias-brand-primary, #4d6bfe);color:var(--dsw-alias-brand-primary, #4d6bfe);background:color-mix(in srgb, var(--dsw-alias-brand-primary, #4d6bfe) 9%, transparent);font-weight:600}',
-  '.sev-seg-group .sev-chip--on{border-color:transparent;color:var(--dsw-alias-label-primary, #18181b);background:var(--dsw-alias-bg-layer-2, #f4f4f5);font-weight:600}',
+  '.sev-search{width:100%;height:30px;padding:0 10px 0 30px;border:1px solid var(--dsw-alias-border-l2, #e4e4e7);border-radius:6px;background:var(--dsw-alias-bg-layer-1, #ffffff);color:inherit;font:inherit;font-size:12px;box-sizing:border-box}',
+  '.sev-search:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary, #4d6bfe);outline-offset:1px}',
   '@media(max-width:640px){.sev-panel{padding:16px 12px 24px}.sev-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.sev-kpi:nth-child(2){border-right:none}.sev-kpi:nth-child(1),.sev-kpi:nth-child(2){border-bottom:1px solid var(--dsw-alias-border-l1, #e4e4e7)}}',
 ]
 
@@ -688,16 +738,21 @@ function FooterAction(props: { wide?: boolean }) {
   const { t } = useLang()
   const wide = props && props.wide !== false
   return h(
-    'button',
-    {
-      type: 'button',
-      className: wide ? 'sev-btn' : 'sev-btn sev-btn--icon',
-      title: t.open,
-      'aria-label': t.open,
-      onClick: openReport,
-    },
-    h(GaugeIcon, { size: 16 }),
-    wide ? h('span', null, t.open) : null,
+    Fragment,
+    null,
+    h('style', { key: 'sev-footer-style' }, STYLES),
+    h(
+      'button',
+      {
+        type: 'button',
+        className: wide ? 'sev-btn' : 'sev-btn sev-btn--icon',
+        title: t.open,
+        'aria-label': t.open,
+        onClick: openReport,
+      },
+      h(GaugeIcon, { size: 16 }),
+      wide ? h('span', null, t.open) : null,
+    ),
   )
 }
 
@@ -802,6 +857,26 @@ function evidenceChips(
             ? 'danger'
             : undefined
         : undefined,
+    })
+  }
+  const versions = Array.isArray(skill.versions) ? skill.versions : []
+  if (versions.length > 1) {
+    const prev = versions[versions.length - 2]
+    const cur = versions[versions.length - 1]
+    const d = typeof cur.delta === 'number' ? (cur.delta > 0 ? '+' : '') + fmt(cur.delta) : null
+    const label =
+      cur.label +
+      ' · ' +
+      fmt(prev.score) +
+      '→' +
+      fmt(cur.score) +
+      (d ? ' (' + d + ')' : '') +
+      (cur.regressed ? ' · ' + t.versionRegressed : '')
+    chips.push({
+      key: 'version',
+      label,
+      title: t.versionsLabel,
+      tone: cur.regressed ? 'danger' : typeof cur.delta === 'number' && cur.delta >= 3 ? 'good' : undefined,
     })
   }
   return chips
@@ -959,9 +1034,14 @@ const SkillCard = memo(function SkillCard(props: {
         (check) => !check.skipped && (check.fraction ?? 0) < 1,
       )
       const editHistory = skill.editHistory || []
+      const versions = Array.isArray(skill.versions) ? skill.versions : []
       const breakdown = (skill.modelBreakdown || []).filter(Boolean)
       const hasDetails =
-        moreAdvice.length > 0 || failedChecks.length > 0 || editHistory.length > 0 || breakdown.length > 1
+        moreAdvice.length > 0 ||
+        failedChecks.length > 0 ||
+        editHistory.length > 0 ||
+        versions.length > 1 ||
+        breakdown.length > 1
       if (!hasDetails) return null
       return h(
         'details',
@@ -1008,6 +1088,29 @@ const SkillCard = memo(function SkillCard(props: {
                 ),
               )
             : null,
+          versions.length > 1
+            ? h(
+                'div',
+                { className: 'sev-details-block' },
+                h('b', null, t.versionsLabel),
+                h(
+                  'ul',
+                  null,
+                  versions.map((ver, index) => {
+                    const tag = ver.hash ? ` [${String(ver.hash).slice(0, 6)}]` : ''
+                    const scoreText =
+                      ver.score === null || ver.score === undefined ? '—' : `${fmt(ver.score)} ${ver.grade || ''}`
+                    const d = typeof ver.delta === 'number' ? ` (${ver.delta > 0 ? '+' : ''}${fmt(ver.delta)})` : ''
+                    return h(
+                      'li',
+                      { key: String(ver.label || index) + '-' + index },
+                      `${ver.label}${tag}: ${scoreText}${d} · ${ver.loads || 0} ${t.loads} · ${t.err} ${pct(ver.errRate)}` +
+                        (ver.regressed ? ` · ${t.versionRegressed}` : ''),
+                    )
+                  }),
+                ),
+              )
+            : null,
           breakdown.length > 1
             ? h(
                 'div',
@@ -1046,6 +1149,179 @@ const SkillCard = memo(function SkillCard(props: {
     })(),
   )
 })
+
+function CatalogAuditBar(props: {
+  catalog: NonNullable<ReportData['catalog']>
+  t: Texts
+  expanded: boolean
+  onToggle: () => void
+}) {
+  const { catalog, t, expanded, onToggle } = props
+  const unused = Array.isArray(catalog.unused) ? catalog.unused : []
+  const scanFailed = catalog.scanStatus === 'failed'
+  const omittedCount = Number(catalog.omittedCount || 0)
+  const summary = scanFailed
+    ? t.catalogScanFailed
+    : `${catalog.totalSkills ?? 0} ` +
+      t.catalogStats
+        .replace('{unused}', String(catalog.unusedSkills ?? unused.length))
+        .replace('{total}', Number(catalog.estimatedCatalogTokensPerTurn || 0).toLocaleString())
+        .replace('{waste}', Number(catalog.unusedCatalogTokensPerTurn || 0).toLocaleString())
+  return h(
+    'section',
+    { className: 'sev-catalog-bar' },
+    h(
+      'div',
+      { className: 'sev-catalog-head' },
+      h(
+        'div',
+        { className: 'sev-catalog-meta' },
+        h('b', null, t.catalogTitle),
+        h(
+          'span',
+          { style: scanFailed ? { color: 'var(--dsw-alias-state-error-primary, #c92a2a)' } : undefined },
+          summary,
+        ),
+      ),
+      !scanFailed && unused.length > 0
+        ? h(
+            'button',
+            {
+              type: 'button',
+              className: 'sev-chip' + (expanded ? ' sev-chip--on' : ''),
+              'aria-expanded': expanded,
+              onClick: onToggle,
+            },
+            expanded ? t.catalogUnusedHide : `${t.catalogUnusedToggle} (${catalog.unusedSkills ?? unused.length})`,
+          )
+        : null,
+    ),
+    !scanFailed && expanded && unused.length > 0
+      ? h(
+          Fragment,
+          null,
+          h(
+            'div',
+            { className: 'sev-table sev-table--catalog' },
+            h(
+              'div',
+              { className: 'sev-tr sev-th' },
+              t.catalogHead.map((label) => h('span', { key: label }, label)),
+            ),
+            unused.map((item) => {
+              const flags: string[] = []
+              if (item.modelInvocable === false) flags.push(t.catalogManualOnly)
+              if (item.scanStatus === 'failed') flags.push(t.catalogScanFailed)
+              else if (item.scanStatus === 'unavailable') flags.push(t.catalogUnavailable)
+              if (item.security && (item.security.critical || 0) > 0)
+                flags.push(`${t.security} ${item.security.critical}C`)
+              if (item.security && (item.security.warning || 0) > 0)
+                flags.push(`${t.security} ${item.security.warning}W`)
+              if ((item.failedChecks || []).length > 0) flags.push(`${item.failedChecks?.length} check`)
+              const bad = item.scanStatus === 'failed' || (item.security && (item.security.critical || 0) > 0)
+              return h(
+                'div',
+                { className: 'sev-tr', key: String(item.skill) },
+                h('span', { className: 'sev-strong', title: item.description || undefined }, item.skill),
+                h('span', { className: 'sev-muted' }, item.source || '—'),
+                h('span', null, item.modelInvocable === false ? '0' : `≈${item.catalogTokens ?? 0}`),
+                h(
+                  'span',
+                  {
+                    style:
+                      item.staticScore !== null && item.staticScore !== undefined
+                        ? { color: scoreColor(item.staticScore) }
+                        : undefined,
+                  },
+                  item.staticScore === null || item.staticScore === undefined ? '—' : fmt(item.staticScore),
+                ),
+                h(
+                  'span',
+                  {
+                    className: flags.length > 0 ? undefined : 'sev-muted',
+                    style: bad ? { color: 'var(--dsw-alias-state-error-primary, #c92a2a)' } : undefined,
+                  },
+                  flags.join(' · ') || t.catalogOk,
+                ),
+              )
+            }),
+          ),
+          omittedCount > 0
+            ? h(
+                'div',
+                { className: 'sev-muted', style: { fontSize: '11.5px' } },
+                t.catalogOmitted.replace('{count}', String(omittedCount)),
+              )
+            : null,
+        )
+      : null,
+  )
+}
+
+function ModelMatrixCard(props: { skills: SkillData[]; models: string[]; totalModels: number; t: Texts }) {
+  const { skills, models, totalModels, t } = props
+  if (skills.length === 0 || models.length < 2) return null
+  const hint =
+    totalModels > models.length
+      ? `${t.modelMatrixHint} · ${t.modelMatrixTruncated
+          .replace('{shown}', String(models.length))
+          .replace('{total}', String(totalModels))}`
+      : t.modelMatrixHint
+  return h(
+    'section',
+    { className: 'sev-card sev-matrix-card' },
+    h(
+      'header',
+      { className: 'sev-card-head', style: { marginBottom: '10px' } },
+      h('b', null, t.modelMatrixTitle),
+      h('span', null, hint),
+    ),
+    h(
+      'div',
+      { className: 'sev-matrix-wrap' },
+      h(
+        'table',
+        { className: 'sev-matrix' },
+        h(
+          'thead',
+          null,
+          h(
+            'tr',
+            null,
+            h('th', null, t.issueSkill),
+            models.map((model) => h('th', { key: model }, model)),
+          ),
+        ),
+        h(
+          'tbody',
+          null,
+          skills.map((skill) => {
+            const byModel = new Map((skill.modelBreakdown || []).map((row) => [String(row.model), row]))
+            return h(
+              'tr',
+              { key: String(skill.skill) },
+              h('td', { className: 'sev-strong' }, skill.skill),
+              models.map((model) => {
+                const row = byModel.get(model)
+                if (!row) return h('td', { key: model, className: 'sev-muted' }, '—')
+                return h(
+                  'td',
+                  { key: model },
+                  h(
+                    'div',
+                    { className: 'sev-matrix-cell' },
+                    h('b', { style: { color: scoreColor(row.score) } }, `${row.grade || '?'} ${fmt(row.score)}`),
+                    h('small', null, `${row.loads || 0} ${t.loads} · ${pct(row.errRate)}`),
+                  ),
+                )
+              }),
+            )
+          }),
+        ),
+      ),
+    ),
+  )
+}
 
 function DataTable(props: {
   head: string[]

@@ -13,6 +13,9 @@ function ReportOverlay() {
   useEffect(() => {
     if (!state.open) return undefined
     openerRef.current = typeof document !== 'undefined' ? document.activeElement : null
+    if (dialogRef.current && typeof dialogRef.current.focus === 'function') {
+      dialogRef.current.focus()
+    }
     return () => {
       const opener = openerRef.current
       openerRef.current = null
@@ -32,14 +35,31 @@ function ReportOverlay() {
     if (!root) return
     const nodes = [
       ...root.querySelectorAll<HTMLElement>('button,[href],input,select,textarea,[tabindex]:not([tabindex="-1"])'),
-    ].filter((node) => !(node as HTMLButtonElement).disabled && node.offsetParent !== null)
-    if (nodes.length === 0) return
+    ].filter(
+      (node) =>
+        !(node as HTMLButtonElement).disabled &&
+        !node.hidden &&
+        !node.closest('[hidden]') &&
+        (typeof getComputedStyle !== 'function' ||
+          (getComputedStyle(node).display !== 'none' && getComputedStyle(node).visibility !== 'hidden')),
+    )
+    if (nodes.length === 0) {
+      event.preventDefault()
+      root.focus()
+      return
+    }
     const first = nodes[0]
     const last = nodes[nodes.length - 1]
-    if (event.shiftKey && document.activeElement === first) {
+    const active = document.activeElement
+    if (!root.contains(active) || active === root) {
+      event.preventDefault()
+      ;(event.shiftKey ? last : first).focus()
+      return
+    }
+    if (event.shiftKey && active === first) {
       event.preventDefault()
       last.focus()
-    } else if (!event.shiftKey && document.activeElement === last) {
+    } else if (!event.shiftKey && active === last) {
       event.preventDefault()
       first.focus()
     }
@@ -107,6 +127,7 @@ function ReportOverlay() {
               'aria-modal': 'true',
               'aria-label': t.title,
               ref: dialogRef,
+              tabIndex: -1,
               onKeyDown: trapTab,
             },
             h(
@@ -157,11 +178,13 @@ function ReportOverlay() {
                 h(
                   'button',
                   { type: 'button', className: 'sev-btn', onClick: load, disabled: state.loading },
+                  h(RefreshIcon, { size: 13 }),
                   t.refresh,
                 ),
                 h(
                   'button',
-                  { type: 'button', className: 'sev-btn', onClick: copy },
+                  { type: 'button', className: 'sev-btn sev-btn--primary', onClick: copy, disabled: !data },
+                  h(CopyIcon, { size: 13 }),
                   h(
                     'span',
                     { role: 'status', 'aria-live': 'polite' },
@@ -176,7 +199,6 @@ function ReportOverlay() {
                     onClick: closeReport,
                     'aria-label': t.close,
                     title: t.close,
-                    autoFocus: true,
                   },
                   h(CloseIcon, { size: 14 }),
                 ),

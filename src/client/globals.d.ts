@@ -62,6 +62,8 @@ interface AppState {
   modelFilter?: string
   timeRange?: TimeRange
   chartsCollapsed?: boolean
+  showModelMatrix?: boolean
+  showUnusedCatalog?: boolean
 }
 
 type Advice = import('../lib/types.ts').Advice

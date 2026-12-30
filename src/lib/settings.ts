@@ -576,6 +576,8 @@ body{margin:0 auto;padding:28px 24px 48px;font:13.5px/1.55 ui-sans-serif,-apple-
   h2{color:#f4f4f5!important}
   .row{border-color:#27272a!important}
   .row small,.sub,.row .control em{color:#a1a1aa!important}
+  .banner.ok{background:#14532d!important;color:#bbf7d0!important}
+  .banner.err{background:#7f1d1d!important;color:#fecaca!important}
 }
 h1{font-size:20px;font-weight:700;letter-spacing:-0.02em;margin:0 0 6px}
 .sub{color:#52525b;font-size:12.5px;margin-bottom:18px}

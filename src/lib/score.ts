@@ -11,7 +11,7 @@
  * Nothing is copied: every signal below is derived from live DSH runtime
  * telemetry that those static-first tools cannot observe.
  */
-import { mulberry32 } from './random.ts'
+import { hashHex, mulberry32 } from './random.ts'
 import { classifySkillModality, type SkillModality } from './modality.ts'
 import { scanSkillText, type SecurityReport } from './security.ts'
 import type { Interval, Sample, Thresholds, WindowRecord, Weights } from './types.ts'
@@ -315,6 +315,17 @@ const STATIC_CHECKS: Array<{ id: string; weight: number; label: string; evaluate
     },
   ]
 
+export function estimateCatalogTokens(name: string, catalogDescription: string): number {
+  const combined = `${String(name ?? '')} ${String(catalogDescription ?? '')}`.trim()
+  if (combined.length === 0) return 12
+  const cjk = (combined.match(/[\u3400-\u9fff\uf900-\ufaff]/g) ?? []).length
+  const rest = combined
+    .replace(/[\u3400-\u9fff\uf900-\ufaff]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim().length
+  return Math.max(12, Math.round(12 + cjk / 1.5 + rest / 4))
+}
+
 /**
  * Build the static profile from a skill summary + loaded definition.
  * Returns null when the skill cannot be resolved at all (deleted provider etc.).
@@ -387,11 +398,23 @@ export function staticProfile(
   const totalWeight = counted.reduce((a, c) => a + c.weight, 0)
   // All checks skipped (e.g. future rule set) — explicit null instead of 0/0.
   const score = totalWeight > 0 ? round((earned / totalWeight) * 100, 1) : null
+  const whenToUseText = String(summary.whenToUse ?? '').trim()
+  const contentHash =
+    content.length > 0 || rawDescription.length > 0 || whenToUseText.length > 0
+      ? hashHex(
+          JSON.stringify({
+            description: summary.description ?? '',
+            whenToUse: summary.whenToUse ?? '',
+            content,
+          }),
+        )
+      : null
   // The full body is only needed while the checks run; persisting it would
   // duplicate every SKILL.md into the append-only store and every report JSON.
   const { content: _body, ...persisted } = view
   return {
     ...persisted,
+    contentHash,
     checks,
     score,
     failedChecks: counted.filter((c) => c.fraction < 1),

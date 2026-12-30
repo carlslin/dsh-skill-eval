@@ -1,7 +1,7 @@
 /** Rendering helpers: markdown for the agent-facing tool, HTML for the web dashboard. */
 
 import { localizeReport } from './advice.ts'
-import { escapeHtml as esc, escapeMdCell, formatTimestamp } from './html.ts'
+import { escapeHtml as esc, escapeMdCell, escapeMdText, formatTimestamp } from './html.ts'
 import type { EditImpact, Report, SkillEntry } from './report.ts'
 import type { Stats } from './score.ts'
 import type { buildValidity } from './validity.ts'
@@ -22,6 +22,56 @@ function pct(x: number | null | undefined): string {
 }
 
 const SEV_ICON: Record<string, string> = { critical: '🛑', warning: '⚠️', info: 'ℹ️' }
+
+export function renderCatalogMarkdown(report: Pick<Report, 'catalog'>): string {
+  const catalog = report.catalog
+  const lines = ['## Skill catalog audit', '']
+  if (!catalog) {
+    lines.push('No catalog audit available.')
+    return lines.join('\n')
+  }
+  if (catalog.scanStatus === 'failed') {
+    lines.push('Catalog scan failed — unable to read installed skills from the host.')
+    return lines.join('\n')
+  }
+  if (catalog.totalSkills === 0) {
+    lines.push('No skills discovered from the live catalog.')
+    return lines.join('\n')
+  }
+  const incompleteFlags: string[] = []
+  if (catalog.discoveryComplete === false) incompleteFlags.push('discovery incomplete')
+  if (catalog.auditComplete === false) incompleteFlags.push('audit incomplete')
+  if ((catalog.omittedCount ?? 0) > 0) incompleteFlags.push(`${catalog.omittedCount} omitted`)
+  lines.push(
+    `- Installed skills: **${catalog.totalSkills}** (${catalog.activeSkills} active with telemetry · ${catalog.unusedSkills} unused)${incompleteFlags.length > 0 ? ' · ' + incompleteFlags.join(', ') : ''}`,
+  )
+  lines.push(
+    `- Estimated catalog token tax: **≈${catalog.estimatedCatalogTokensPerTurn.toLocaleString()} tok/turn** (unused skills: **≈${catalog.unusedCatalogTokensPerTurn.toLocaleString()} tok/turn**)`,
+  )
+  if (catalog.unused.length === 0) {
+    lines.push('', 'All installed skills have recorded telemetry.')
+    return lines.join('\n')
+  }
+  lines.push('', '### Unused / zero-load skills', '')
+  lines.push('| skill | source | ≈tok/turn | static | issues |')
+  lines.push('|---|---|---|---|---|')
+  for (const item of catalog.unused) {
+    const flags: string[] = []
+    if (!item.modelInvocable) flags.push('manual-only')
+    if (item.scanStatus === 'failed') flags.push('scan failed')
+    else if (item.scanStatus === 'unavailable') flags.push('unavailable')
+    if (item.security && item.security.critical > 0) flags.push(`sec:${item.security.critical}C`)
+    if (item.security && item.security.warning > 0) flags.push(`sec:${item.security.warning}W`)
+    if (item.failedChecks.length > 0) flags.push(`${item.failedChecks.length} check(s)`)
+    lines.push(
+      `| \`${escapeMdCell(item.skill)}\` | ${escapeMdText(item.source ?? '—')} | ${item.modelInvocable ? item.catalogTokens : '0 (manual)'} | ${item.staticScore === null ? '—' : fmt(item.staticScore)} | ${flags.join(', ') || '—'} |`,
+    )
+  }
+  if ((catalog.omittedCount ?? 0) > 0) {
+    lines.push('', `> ${catalog.omittedCount} lower-cost unused skill(s) omitted from this audit table.`)
+  }
+  return lines.join('\n')
+}
 
 export function renderMcpMarkdown(
   report: Pick<Report, 'mcpServers' | 'mcpAdvice'> & { mcp?: Report['mcp'] | null },

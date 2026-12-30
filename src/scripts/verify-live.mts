@@ -10,7 +10,7 @@
  */
 import { readFile, readdir } from 'node:fs/promises'
 import path from 'node:path'
-import { dashboardBase, expectedVersion, httpGet, resolveBaseUrl } from './lib.mts'
+import { dashboardBase, displayBaseUrl, expectedVersion, httpGet, resolveBaseUrl } from './lib.mts'
 import type { Json } from '../lib/types.ts'
 
 const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
@@ -167,7 +167,7 @@ add('manual:turn-strip', true, 'load a skill in a turn; its result strip shows s
 })
 
 const failed = rows.filter((row) => !row.ok && !row.manual)
-console.log(`dsh-skill-eval verify — ${base} (version ${version})`)
+console.log(`dsh-skill-eval verify — ${displayBaseUrl(base)} (version ${version})`)
 for (const row of rows) {
   const state = row.manual ? 'INFO' : row.skipped ? 'SKIP' : row.ok ? 'PASS' : 'FAIL'
   console.log(`  [${state}] ${row.id.padEnd(18)} ${row.detail}`)

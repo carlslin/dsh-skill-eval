@@ -43,6 +43,8 @@ const store = createStore<AppState>({
   modelFilter: '',
   timeRange: 'all',
   chartsCollapsed: false,
+  showModelMatrix: false,
+  showUnusedCatalog: false,
   stepOnlyIssues: false,
   stepSessionFilter: '',
 })

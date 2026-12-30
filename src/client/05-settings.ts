@@ -161,6 +161,14 @@ function SettingsForm(props: { webOpen?: boolean; inDialog?: boolean }) {
   const groups = data && data.fields ? groupSettingsFields(data.fields, lang) : []
   const set = (key: string, value: unknown) => setDraft({ ...values, [key]: value })
   const applyPreset = (patch: Record<string, unknown>) => setDraft({ ...values, ...patch })
+  const matchesPreset = (patch: Record<string, unknown>) =>
+    Object.entries(patch).every(([key, target]) => {
+      const current = values[key]
+      if (typeof target === 'boolean') return typeof current === 'boolean' && current === target
+      const a = Number(current)
+      const b = Number(target)
+      return Number.isFinite(a) && Number.isFinite(b) && a === b
+    })
   const DEFAULT_PRESET: Record<string, unknown> = {
     'weights.static': 30,
     'weights.reliability': 25,
@@ -174,6 +182,8 @@ function SettingsForm(props: { webOpen?: boolean; inDialog?: boolean }) {
     redactCorrections: false,
     promptHint: true,
   }
+  const FAST_PRESET: Record<string, unknown> = { minSamples: 2, adviceNoiseFloor: false }
+  const PRIVACY_PRESET: Record<string, unknown> = { redactCorrections: true, promptHint: false }
   const weightSum = ['static', 'reliability', 'effectiveness', 'efficiency'].reduce(
     (total, key) => total + Math.max(0, Number(values['weights.' + key]) || 0),
     0,
@@ -196,12 +206,20 @@ function SettingsForm(props: { webOpen?: boolean; inDialog?: boolean }) {
     // Keep edits typed while the POST was in flight instead of discarding them.
     if (ok) setDraft((current) => (current === null || current === submitted ? null : current))
   }
-  if (state.loading && !data) return h('div', { className: 'sev-settings' }, t.settingsLoading)
+  if (state.loading && !data) {
+    return h(
+      'div',
+      { className: 'sev-settings' },
+      h('style', { key: 'sev-settings-style' }, STYLES + '\n' + TURN_STYLES),
+      t.settingsLoading,
+    )
+  }
   if (state.error && !data) {
     const restart = state.error === 'host-too-old'
     return h(
       'div',
       { className: 'sev-settings' },
+      h('style', { key: 'sev-settings-style' }, STYLES + '\n' + TURN_STYLES),
       h('div', null, restart ? t.settingsNeedsRestart : t.settingsFailed + ': ' + state.error),
       webOpen
         ? h(
@@ -240,16 +258,23 @@ function SettingsForm(props: { webOpen?: boolean; inDialog?: boolean }) {
       h('span', { className: 'sev-muted' }, t.presetsLabel),
       h(
         'button',
-        { type: 'button', className: 'sev-chip', disabled: state.saving, onClick: () => applyPreset(DEFAULT_PRESET) },
+        {
+          type: 'button',
+          className: 'sev-chip' + (matchesPreset(DEFAULT_PRESET) ? ' sev-chip--on' : ''),
+          'aria-pressed': matchesPreset(DEFAULT_PRESET),
+          disabled: state.saving,
+          onClick: () => applyPreset(DEFAULT_PRESET),
+        },
         t.presetDefault,
       ),
       h(
         'button',
         {
           type: 'button',
-          className: 'sev-chip',
+          className: 'sev-chip' + (matchesPreset(FAST_PRESET) ? ' sev-chip--on' : ''),
+          'aria-pressed': matchesPreset(FAST_PRESET),
           disabled: state.saving,
-          onClick: () => applyPreset({ minSamples: 2, adviceNoiseFloor: false }),
+          onClick: () => applyPreset(FAST_PRESET),
         },
         t.presetFast,
       ),
@@ -257,9 +282,10 @@ function SettingsForm(props: { webOpen?: boolean; inDialog?: boolean }) {
         'button',
         {
           type: 'button',
-          className: 'sev-chip',
+          className: 'sev-chip' + (matchesPreset(PRIVACY_PRESET) ? ' sev-chip--on' : ''),
+          'aria-pressed': matchesPreset(PRIVACY_PRESET),
           disabled: state.saving,
-          onClick: () => applyPreset({ redactCorrections: true, promptHint: false }),
+          onClick: () => applyPreset(PRIVACY_PRESET),
         },
         t.presetPrivacy,
       ),
@@ -336,7 +362,7 @@ function SettingsForm(props: { webOpen?: boolean; inDialog?: boolean }) {
           'button',
           {
             type: 'button',
-            className: 'sev-btn sev-btn--ghost',
+            className: 'sev-btn',
             disabled: state.saving,
             onClick: () => applyPreset(DEFAULT_PRESET),
           },

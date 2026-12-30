@@ -34,7 +34,7 @@ function scoreColor(value: unknown): string {
 function severityColor(severity: unknown): string {
   if (severity === 'critical') return 'var(--dsw-alias-state-error-primary, #c92a2a)'
   if (severity === 'warning') return 'var(--dsw-alias-state-warn-primary, #d97706)'
-  return 'var(--dsw-alias-brand-primary, #4d6bfe)'
+  return 'var(--dsw-alias-state-business-primary, #4d6bfe)'
 }
 
 type FetchError = Error & { status?: number; notJson?: boolean }

@@ -14,6 +14,7 @@ import { hashHex } from './random.ts'
 import { renderSecurityMarkdown, scanSkillDiff } from './security.ts'
 import { listTurnReports, renderTurnReportsMarkdown } from './snapshot.ts'
 import {
+  renderCatalogMarkdown,
   renderMcpMarkdown,
   renderRunsMarkdown,
   renderSkillMarkdown,
@@ -42,7 +43,20 @@ export const REPORT_PARAMETERS = {
     },
     view: {
       type: 'string',
-      enum: ['summary', 'mcp', 'runs', 'standard', 'loop', 'validity', 'history', 'impact', 'dev', 'turns', 'security'],
+      enum: [
+        'summary',
+        'mcp',
+        'runs',
+        'standard',
+        'loop',
+        'validity',
+        'history',
+        'impact',
+        'dev',
+        'turns',
+        'security',
+        'catalog',
+      ],
       description:
         'summary (default) scores every skill; mcp debugs MCP servers; runs lists recent sessions; standard shows the grading configuration; loop shows the next guided optimization step (add all:true for every actionable skill); security lists lexical security findings per skill (review aid, not a safety guarantee)',
     },
@@ -69,6 +83,7 @@ export const VIEWS = [
   'dev',
   'turns',
   'security',
+  'catalog',
 ]
 
 export interface ReportArgs {
@@ -250,6 +265,10 @@ export async function runReport(
       : view === 'runs'
         ? renderRunsMarkdown(report)
         : renderStandardMarkdown(report)
+  }
+  if (view === 'catalog') {
+    const report = await analyzer.build()
+    return format === 'json' ? JSON.stringify({ catalog: report.catalog }, null, 2) : renderCatalogMarkdown(report)
   }
   if (view === 'security') {
     const report = await analyzer.build()

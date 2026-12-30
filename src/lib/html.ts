@@ -31,6 +31,11 @@ export function escapeMdCell(value: unknown): string {
     .slice(0, 300)
 }
 
+/** Escape untrusted text in non-code Markdown cells so links/images cannot render. */
+export function escapeMdText(value: unknown): string {
+  return escapeMdCell(value).replace(/[\\[\]()!<>*_]/g, (ch) => '\\' + ch)
+}
+
 /** Single-line rendering of untrusted free text inside markdown evidence. */
 export function escapeMdInline(value: unknown, limit = 200): string {
   return String(value ?? '')

@@ -14,7 +14,7 @@ import path from 'node:path'
 import process from 'node:process'
 import { runAcceptance } from '../lib/accept.ts'
 import type { Json } from '../lib/types.ts'
-import { dashboardBase, expectedVersion, parseCliArgs, resolveBaseUrl } from './lib.mts'
+import { dashboardBase, displayBaseUrl, expectedVersion, httpGet, parseCliArgs, resolveBaseUrl } from './lib.mts'
 
 const args = process.argv.slice(2)
 const parsedArgs = parseCliArgs(args)
@@ -58,99 +58,74 @@ function unreachable(url: string, raw: unknown) {
   return error
 }
 
-async function readJson(response: Response, url: string): Promise<Json> {
-  const type = response.headers.get('content-type') || ''
-  if (!type.includes('application/json')) {
-    throw new Error(`${url} returned ${type || 'no content-type'} instead of JSON (route missing)`)
-  }
-  return response.json()
+function wrapFetchError(url: string, raw: unknown): Error {
+  const message = raw instanceof Error ? raw.message : String(raw)
+  if (message.includes('→ HTTP') || message.includes('(expected ')) return new Error(message)
+  return unreachable(url, raw)
 }
 
-async function fetchReport() {
-  const url = `${baseUrl}/skill-eval/data`
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 5000)
+async function fetchReport(): Promise<Json> {
+  if (!baseUrl) throw new Error('no base URL')
+  const pathname = '/skill-eval/data'
   try {
-    let response
-    try {
-      response = await fetch(url, { signal: controller.signal, headers: { accept: 'application/json' } })
-    } catch (cause) {
-      throw unreachable(url, cause)
-    }
-    if (!response.ok) throw new Error(`${url} returned HTTP ${response.status}`)
-    return await readJson(response, url)
-  } finally {
-    clearTimeout(timer)
+    const { body } = await httpGet(baseUrl, pathname, { expectType: 'application/json' })
+    return JSON.parse(body) as Json
+  } catch (cause) {
+    throw wrapFetchError(`${displayBaseUrl(baseUrl)}${pathname}`, cause)
   }
 }
 
-async function fetchVersioned() {
+async function fetchVersioned(): Promise<Json> {
+  if (!baseUrl) throw new Error('no base URL')
   if (!version) throw new Error('package version is unknown')
-  const url = `${baseUrl}/skill-eval/data/${version}`
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 5000)
+  const pathname = `/skill-eval/data/${version}`
   try {
-    let response
-    try {
-      response = await fetch(url, { signal: controller.signal, headers: { accept: 'application/json' } })
-    } catch (cause) {
-      throw unreachable(url, cause)
-    }
-    if (!response.ok) throw new Error(`${url} returned HTTP ${response.status}`)
-    return await readJson(response, url)
-  } finally {
-    clearTimeout(timer)
+    const { body } = await httpGet(baseUrl, pathname, { expectType: 'application/json' })
+    return JSON.parse(body) as Json
+  } catch (cause) {
+    throw wrapFetchError(`${displayBaseUrl(baseUrl)}${pathname}`, cause)
   }
 }
 
 const dashboard = dashboardBase()
 
-async function fetchConfigPage() {
-  const versioned = `${baseUrl}${dashboard}/board/${manifestVersion()}/config`
-  const canonical = `${baseUrl}${dashboard}/config`
-  const url = versioned
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 5000)
+async function fetchConfigPage(): Promise<string> {
+  if (!baseUrl) throw new Error('no base URL')
+  const versioned = `${dashboard}/board/${manifestVersion()}/config`
+  const canonical = `${dashboard}/config`
   try {
-    let response
-    try {
-      response = await fetch(url, { signal: controller.signal, headers: { accept: 'text/html' } })
-    } catch (cause) {
-      throw unreachable(url, cause)
+    return (await httpGet(baseUrl, versioned, { expectType: 'text/html' })).body
+  } catch (cause) {
+    const message = cause instanceof Error ? cause.message : String(cause)
+    if (message.includes('→ HTTP 404')) {
+      try {
+        return (await httpGet(baseUrl, canonical, { expectType: 'text/html' })).body
+      } catch (fallbackCause) {
+        throw wrapFetchError(`${displayBaseUrl(baseUrl)}${canonical}`, fallbackCause)
+      }
     }
-    if (response.status === 404) {
-      const fallback = await fetch(canonical, { signal: controller.signal, headers: { accept: 'text/html' } })
-      if (!fallback.ok) throw new Error(`${canonical} returned HTTP ${fallback.status}`)
-      return await fallback.text()
-    }
-    if (!response.ok) throw new Error(`${url} returned HTTP ${response.status}`)
-    return await response.text()
-  } finally {
-    clearTimeout(timer)
+    throw wrapFetchError(`${displayBaseUrl(baseUrl)}${versioned}`, cause)
   }
 }
 
-async function fetchSettingsApi() {
-  const url = `${baseUrl}${dashboard}/settings/${manifestVersion()}`
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 5000)
+async function fetchSettingsApi(): Promise<Json> {
+  if (!baseUrl) throw new Error('no base URL')
+  const versioned = `${dashboard}/settings/${manifestVersion()}`
+  const canonical = `${dashboard}/settings`
   try {
-    let response
-    try {
-      response = await fetch(url, { signal: controller.signal, headers: { accept: 'application/json' } })
-    } catch (cause) {
-      throw unreachable(url, cause)
+    const { body } = await httpGet(baseUrl, versioned, { expectType: 'application/json' })
+    return JSON.parse(body) as Json
+  } catch (cause) {
+    const message = cause instanceof Error ? cause.message : String(cause)
+    if (message.includes('→ HTTP 404')) {
+      try {
+        const { body } = await httpGet(baseUrl, canonical, { expectType: 'application/json' })
+        return JSON.parse(body) as Json
+      } catch (fallbackCause) {
+        throw wrapFetchError(`${displayBaseUrl(baseUrl)}${canonical}`, fallbackCause)
+      }
     }
-    if (response.status === 404) {
-      const fallbackUrl = `${baseUrl}${dashboard}/settings`
-      const fallback = await fetch(fallbackUrl, { signal: controller.signal, headers: { accept: 'application/json' } })
-      if (!fallback.ok) throw new Error(`${fallbackUrl} returned HTTP ${fallback.status}`)
-      return await readJson(fallback, fallbackUrl)
-    }
-    if (!response.ok) throw new Error(`${url} returned HTTP ${response.status}`)
-    return await readJson(response, url)
-  } finally {
-    clearTimeout(timer)
+    throw wrapFetchError(`${displayBaseUrl(baseUrl)}${versioned}`, cause)
   }
 }
 
@@ -237,7 +212,7 @@ if (!baseUrl) {
   process.exit(1)
 }
 
-console.log(`dsh-skill-eval acceptance — ${baseUrl} (from ${resolved.source})`)
+console.log(`dsh-skill-eval acceptance — ${displayBaseUrl(baseUrl)} (from ${resolved.source})`)
 for (const item of report.results) {
   const mark = item.skipped ? 'SKIP' : item.ok ? 'PASS' : 'FAIL'
   console.log(`  [${mark}] ${item.id.padEnd(18)} ${item.detail}`)

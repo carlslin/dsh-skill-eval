@@ -63,6 +63,7 @@ export async function handleSkillEvalCommand(
           '- `/skill-eval <skill>` — single-skill report',
           '- `/skill-eval loop [skill | all]` — next guided optimization plan',
           '- `/skill-eval mcp` — MCP server health & latency',
+          '- `/skill-eval catalog` — full catalog audit & token tax (includes 0-load skills)',
           '- `/skill-eval runs` — recent sessions',
           '- `/skill-eval turns` — per-turn saved boards',
           '- `/skill-eval validity` — evidence coverage & limits',
@@ -124,6 +125,10 @@ export async function handleSkillEvalCommand(
       }
       lines.push('', '浏览器里打开 `<dashboardPath>/config` 可直接修改（保存后立即生效）。')
       return { kind: 'success', text: `\n${lines.join('\n')}\n` }
+    }
+    if (keyword === 'catalog' || keyword === 'unused') {
+      const text = await runReport(analyzer, { view: 'catalog' }, cfg, reportDeps)
+      return { kind: 'success', text: `\n${text}\n` }
     }
     if (keyword === 'turns' || keyword === 'boards') {
       const text = await runReport(analyzer, { view: 'turns' }, cfg, reportDeps)

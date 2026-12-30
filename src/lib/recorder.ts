@@ -320,22 +320,29 @@ export function createRecorder(
   let seededFingerprints = false
 
   function fingerprintOf(profile: {
+    contentHash?: string | null
     catalogDescription?: string
     bodyLines?: number
     sectionCount?: number
     failedChecks?: Array<{ id?: string }>
   }): string {
+    if (typeof profile.contentHash === 'string' && profile.contentHash.length > 0) {
+      return `c:${profile.contentHash}`
+    }
     const failed = (profile.failedChecks ?? [])
       .map((check) => String(check.id ?? ''))
       .filter(Boolean)
       .sort()
-    return hashHex(
-      JSON.stringify({
-        catalogDescription: profile.catalogDescription ?? '',
-        bodyLines: profile.bodyLines ?? 0,
-        sectionCount: profile.sectionCount ?? 0,
-        failed,
-      }),
+    return (
+      's:' +
+      hashHex(
+        JSON.stringify({
+          catalogDescription: profile.catalogDescription ?? '',
+          bodyLines: profile.bodyLines ?? 0,
+          sectionCount: profile.sectionCount ?? 0,
+          failed,
+        }),
+      )
     )
   }
 
@@ -563,6 +570,7 @@ export function createRecorder(
     signal: AbortSignal | undefined,
     fallbackContent: unknown,
     catalog?: { description?: string; complete?: boolean },
+    meta?: { windowId?: string; loadAt?: number },
   ) {
     try {
       if (typeof resolveSkill !== 'function') return
@@ -607,21 +615,22 @@ export function createRecorder(
       await ensureFingerprintSeed()
       const fingerprint = fingerprintOf(profile)
       const prevFingerprint = lastStaticFingerprint.get(skill)
-      const now = nowMs()
-      if (prevFingerprint && prevFingerprint !== fingerprint) {
+      const eventAt = typeof meta?.loadAt === 'number' && Number.isFinite(meta.loadAt) ? meta.loadAt : nowMs()
+      const sameScheme = Boolean(prevFingerprint && prevFingerprint.slice(0, 2) === fingerprint.slice(0, 2))
+      if (prevFingerprint && sameScheme && prevFingerprint !== fingerprint) {
         const recentEdit = lastEditAt.get(skill) ?? 0
-        if (now - recentEdit > EDIT_DEDUPE_MS) {
-          lastEditAt.set(skill, now)
+        if (eventAt - recentEdit > EDIT_DEDUPE_MS) {
+          lastEditAt.set(skill, eventAt)
           await store.append({
             t: 'edit',
             v: 1,
-            at: now,
+            at: eventAt,
             skill,
             hypothesis: 'auto-detected skill change (unreviewed)',
             verdict: 'unreviewed',
             dimension: 'static',
             reasons: [],
-            diffHash: fingerprint,
+            diffHash: fingerprint.slice(2),
           })
         }
       }
@@ -629,7 +638,8 @@ export function createRecorder(
       await store.append({
         t: 'static',
         v: 1,
-        at: now,
+        at: eventAt,
+        windowId: meta?.windowId,
         skill,
         source: profile.source,
         static: profile,
@@ -722,10 +732,11 @@ export function createRecorder(
       // Namespaced so a user-typed invocation id can never collide with a tool
       // callId and cross-contaminate another skill's window in foldSamples.
       const windowId = `inv:${sessionId}:${id}`
+      const loadedAt = nowMs()
       void store.append({
         t: 'skill',
         v: 1,
-        at: nowMs(),
+        at: loadedAt,
         sessionId,
         callId: id,
         skill,
@@ -736,7 +747,12 @@ export function createRecorder(
         windowId,
       })
       openWindow(state, skill, sessionId, id, steps.get(sessionId), originOf(agent), agentNameOf(agent))
-      trackStatic(captureStatic(skill, agent, undefined, undefined, catalogHint(sessionId, skill)))
+      trackStatic(
+        captureStatic(skill, agent, undefined, undefined, catalogHint(sessionId, skill), {
+          windowId,
+          loadAt: loadedAt,
+        }),
+      )
     }
   }
 
@@ -865,15 +881,16 @@ export function createRecorder(
           if (!skill) return
           const ok = result?.isError !== true
           const windowId = `${sessionId}:${exec.callId}`
+          const loadedAt = nowMs()
           void store.append({
             t: 'skill',
             v: 1,
-            at: nowMs(),
+            at: loadedAt,
             sessionId,
             callId: exec.callId,
             skill,
             ok,
-            loadMs: started === undefined ? undefined : nowMs() - started,
+            loadMs: started === undefined ? undefined : loadedAt - started,
             error: ok ? undefined : String(result?.error?.message ?? 'load failed').slice(0, 300),
             origin: originOf(exec.agent),
             turn: turns.get(sessionId),
@@ -896,6 +913,7 @@ export function createRecorder(
                 exec.signal,
                 result?.value && typeof result.value.content === 'string' ? result.value.content : undefined,
                 catalogHint(sessionId, skill),
+                { windowId, loadAt: loadedAt },
               ),
             )
           }

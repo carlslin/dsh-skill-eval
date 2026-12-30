@@ -1925,3 +1925,499 @@ test('clickable runs rows support keyboard activation and settings modal restore
   })
   assert.ok(host.querySelector('.sev-steps'), 'Enter on run row opens StepsView')
 })
+
+test('standalone surfaces inject complete button and chip styles', async () => {
+  // 1. RowConfig standalone (no BoardPanel mounted)
+  {
+    const { window, registrations, React } = await mountClient()
+    const Config = registrations.find((item) => item.registration.name === 'plugins.bundle.config').Component
+    const { host, root } = createHost(window)
+    await act(async () => {
+      root.render(React.createElement(Config, { view: 'page' }))
+    })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30))
+    })
+    const css = [...host.querySelectorAll('style')].map((n) => n.textContent || '').join('\n')
+    assert.match(
+      css,
+      /\.sev-presets \.sev-chip[^{]*\{[^}]*display:\s*inline-flex/,
+      'RowConfig includes .sev-presets .sev-chip styles',
+    )
+  }
+
+  // 2. RowConfig error state still injects styles
+  {
+    const { window, registrations, React } = await mountClient({ settingsHtml: true })
+    const Config = registrations.find((item) => item.registration.name === 'plugins.bundle.config').Component
+    const { host, root } = createHost(window)
+    await act(async () => {
+      root.render(React.createElement(Config, { view: 'page' }))
+    })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30))
+    })
+    const css = [...host.querySelectorAll('style')].map((n) => n.textContent || '').join('\n')
+    assert.match(css, /\.sev-btn\{/, 'RowConfig error state injects STYLES for .sev-btn')
+  }
+
+  // 3. TurnSkillCard standalone (no BoardPanel or ReportOverlay)
+  {
+    const { window, registrations, React } = await mountClient()
+    const Turn = registrations.find((item) => item.registration.name === 'conversation.chat.turnTail').Component
+    const { host, root } = createHost(window)
+    await act(async () => {
+      root.render(React.createElement(Turn, { sessionId: 'session-abc', turn: { turn: 2, status: 'closed' } }))
+    })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30))
+    })
+    const css = [...host.querySelectorAll('style')].map((n) => n.textContent || '').join('\n')
+    assert.match(css, /\.sev-skill-copy\{/, 'TurnSkillCard includes .sev-skill-copy styles')
+    assert.match(css, /\.sev-sev-badge\{/, 'TurnSkillCard includes .sev-sev-badge styles')
+  }
+
+  // 4. ReportOverlay standalone (with popup enabled)
+  {
+    const { window, registrations, React } = await mountClient({ popup: true })
+    const Overlay = registrations.find((item) => item.registration.name === 'shell.overlay').Component
+    const { host, root } = createHost(window)
+    await act(async () => {
+      root.render(React.createElement(Overlay))
+    })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30))
+    })
+    const css = [...host.querySelectorAll('style')].map((n) => n.textContent || '').join('\n')
+    assert.match(css, /\.sev-step-filters \.sev-chip/, 'ReportOverlay includes .sev-step-filters .sev-chip styles')
+    assert.match(css, /\.sev-kpi\{/, 'ReportOverlay includes .sev-kpi styles for StepsView')
+  }
+})
+
+test('responsive grid containment, button focus states, modal initial focus, and icon consistency', async () => {
+  const { window, registrations, React } = await mountClient()
+  const Panel = registrations.find((item) => item.registration.name === 'main').Component
+  const { host, root } = createHost(window, { height: '800px' })
+  await act(async () => {
+    root.render(React.createElement(Panel))
+  })
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 30))
+  })
+  const css = [...host.querySelectorAll('style')].map((n) => n.textContent || '').join('\n')
+  assert.match(css, /\.sev-next-card\{[^}]*min-width:\s*0/, '.sev-next-card prevents grid overflow')
+  assert.match(
+    css,
+    /\.sev-next-list\{grid-template-columns:minmax\(0,\s*1fr\)\}/,
+    'narrow next-list uses minmax(0,1fr)',
+  )
+  assert.match(css, /\.sev-charts\{grid-template-columns:minmax\(0,\s*1fr\)\}/, 'narrow charts uses minmax(0,1fr)')
+  assert.match(css, /\.sev-tr--click:focus-visible\{/, 'clickable run rows have focus-visible ring')
+  assert.match(css, /\.sev-step-skill:focus-visible\{/, 'step skill pills have focus-visible ring')
+  assert.match(css, /\.sev-filterbar \.sev-chip:focus-visible/, 'chips have focus-visible ring')
+
+  // All 5 header buttons carry SVG icons
+  const headerButtons = [...host.querySelectorAll('.sev-head-actions button')]
+  assert.equal(headerButtons.length, 5, '5 header action buttons')
+  for (const btn of headerButtons) {
+    assert.ok(btn.querySelector('svg[aria-hidden="true"]'), `header button "${btn.textContent}" has an icon`)
+  }
+
+  // SkillCard CopySkillIssuesButton carries an SVG icon
+  const skillCopy = host.querySelector('.sev-skill-copy')
+  assert.ok(skillCopy?.querySelector('svg[aria-hidden="true"]'), 'CopySkillIssuesButton has an icon')
+
+  // Settings modal focuses dialog container (not close button) on open
+  const configBtn = [...host.querySelectorAll('.sev-head-actions .sev-btn')].find(
+    (node) => (node.textContent || '').trim() === '配置',
+  )
+  assert.ok(configBtn)
+  await act(async () => {
+    configBtn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  })
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 40))
+  })
+  const dialog = host.querySelector('[role="dialog"]')
+  assert.ok(dialog)
+  assert.equal(dialog.getAttribute('tabindex'), '-1', 'dialog container is programmatically focusable')
+  assert.equal(window.document.activeElement, dialog, 'modal focuses dialog container, not close button')
+
+  // Reset defaults button uses standard secondary .sev-btn (not ghost)
+  const resetBtn = [...dialog.querySelectorAll('button')].find((node) => (node.textContent || '').includes('恢复默认'))
+  assert.ok(resetBtn)
+  assert.ok(resetBtn.classList.contains('sev-btn'))
+  assert.equal(resetBtn.classList.contains('sev-btn--ghost'), false, 'reset defaults is a bordered secondary button')
+
+  // Clicking a preset marks it active (.sev-chip--on)
+  const privacyPreset = [...dialog.querySelectorAll('.sev-presets .sev-chip')].find((node) =>
+    (node.textContent || '').includes('隐私优先'),
+  )
+  assert.ok(privacyPreset)
+  await act(async () => {
+    privacyPreset.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  })
+  assert.ok(privacyPreset.classList.contains('sev-chip--on'), 'matching preset shows active state')
+  assert.equal(privacyPreset.getAttribute('aria-pressed'), 'true')
+})
+
+test('ReportOverlay header buttons carry icons and disable copy without data', async () => {
+  const { window, registrations, React } = await mountClient({ popup: true, hangFetch: true })
+  const Footer = registrations.find((item) => item.registration.name === 'sidebar.footer.action').Component
+  const Overlay = registrations.find((item) => item.registration.name === 'shell.overlay').Component
+  const { host, root } = createHost(window)
+  try {
+    await act(async () => {
+      root.render(React.createElement(React.Fragment, null, React.createElement(Footer), React.createElement(Overlay)))
+    })
+    const opener = host.querySelector('button.sev-btn')
+    assert.ok(opener)
+    await act(async () => {
+      opener.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    })
+    const dialog = host.querySelector('[role="dialog"]')
+    assert.ok(dialog)
+    const refresh = [...dialog.querySelectorAll('.sev-head-actions button')].find((n) =>
+      (n.textContent || '').includes('刷新'),
+    )
+    const copy = [...dialog.querySelectorAll('.sev-head-actions button')].find((n) =>
+      (n.textContent || '').includes('复制给 agent'),
+    )
+    assert.ok(refresh?.querySelector('svg[aria-hidden="true"]'), 'overlay refresh has icon')
+    assert.ok(copy?.querySelector('svg[aria-hidden="true"]'), 'overlay copy has icon')
+    assert.ok(copy?.classList.contains('sev-btn--primary'), 'overlay copy uses primary style')
+    assert.equal((copy as HTMLButtonElement)?.disabled, true, 'overlay copy disabled before data loads')
+  } finally {
+    await act(async () => {
+      root.unmount()
+    })
+  }
+})
+
+test('board renders catalog audit strip with unused skill toggle and token tax', async () => {
+  const report = {
+    ...REPORT,
+    catalog: {
+      totalSkills: 5,
+      activeSkills: 1,
+      unusedSkills: 4,
+      complete: true,
+      estimatedCatalogTokensPerTurn: 420,
+      unusedCatalogTokensPerTurn: 310,
+      unused: [
+        {
+          skill: 'zombie-skill',
+          source: 'user-dsh',
+          path: '/skills/zombie-skill/SKILL.md',
+          catalogTokens: 120,
+          catalogChars: 320,
+          catalogTruncated: false,
+          modelInvocable: true,
+          staticScore: 55,
+          failedChecks: [{ id: 'trigger', fraction: 0 }],
+          security: { critical: 0, warning: 1, info: 0 },
+          description: 'Unused long description',
+        },
+      ],
+    },
+  }
+  const { window, registrations, React } = await mountClient({ report })
+  const Panel = registrations.find((item) => item.registration.name === 'main').Component
+  const { host, root } = createHost(window, { height: '800px' })
+  await act(async () => {
+    root.render(React.createElement(Panel))
+  })
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 30))
+  })
+  const bar = host.querySelector('.sev-catalog-bar')
+  assert.ok(bar, 'catalog audit bar renders')
+  assert.match(bar.textContent || '', /420/, 'shows estimated catalog tokens per turn')
+  assert.match(bar.textContent || '', /310/, 'shows unused token tax')
+  const toggle = bar.querySelector('button.sev-chip')
+  assert.ok(toggle, 'toggle button exists')
+  assert.equal(host.querySelector('.sev-table--catalog'), null, 'unused list starts collapsed')
+  await act(async () => {
+    toggle.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  })
+  const table = host.querySelector('.sev-table--catalog')
+  assert.ok(table, 'clicking toggle expands unused skills table')
+  assert.match(table.textContent || '', /zombie-skill/)
+})
+
+test('skill card displays version progression chip and history block when multiple versions exist', async () => {
+  const report = {
+    ...REPORT,
+    skills: [
+      {
+        ...REPORT.skills[0],
+        versions: [
+          {
+            label: 'v1',
+            hash: 'aaaa1111',
+            at: 1000,
+            loads: 4,
+            score: 88,
+            grade: 'B',
+            errRate: 0.05,
+            tokensPerLoad: 1200,
+            delta: null,
+            regressed: false,
+          },
+          {
+            label: 'v2',
+            hash: 'bbbb2222',
+            at: 5000,
+            loads: 4,
+            score: 74,
+            grade: 'C',
+            errRate: 0.25,
+            tokensPerLoad: 1500,
+            delta: -14,
+            regressed: true,
+          },
+        ],
+      },
+    ],
+  }
+  const { window, registrations, React } = await mountClient({ report })
+  const Panel = registrations.find((item) => item.registration.name === 'main').Component
+  const { host, root } = createHost(window, { height: '800px' })
+  await act(async () => {
+    root.render(React.createElement(Panel))
+  })
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 30))
+  })
+  const verChip = [...host.querySelectorAll('.sev-evidence .sev-chip')].find((n) =>
+    (n.textContent || '').includes('v2'),
+  )
+  assert.ok(verChip, 'version chip renders in evidence strip')
+  assert.ok(verChip.classList.contains('sev-chip--danger'), 'regressed version chip uses danger tone')
+  assert.match(verChip.textContent || '', /退化/)
+  const details = host.querySelector('.sev-card-details')
+  assert.ok(details)
+  assert.match(details.textContent || '', /版本演进/)
+  assert.match(details.textContent || '', /bbbb22/)
+})
+
+test('model matrix toggle appears when multiple models exist and renders comparative grid', async () => {
+  const report = {
+    ...REPORT,
+    skills: [
+      {
+        ...REPORT.skills[0],
+        stats: { ...REPORT.skills[0].stats, models: { 'deepseek/v3': 3, 'anthropic/claude': 2 } },
+        modelBreakdown: [
+          { model: 'deepseek/v3', loads: 3, score: 91, grade: 'A', errRate: 0.05, tokensPerLoad: 1000 },
+          { model: 'anthropic/claude', loads: 2, score: 76, grade: 'C', errRate: 0.2, tokensPerLoad: 1500 },
+        ],
+      },
+    ],
+  }
+  const { window, registrations, React } = await mountClient({ report })
+  const Panel = registrations.find((item) => item.registration.name === 'main').Component
+  const { host, root } = createHost(window, { height: '800px' })
+  await act(async () => {
+    root.render(React.createElement(Panel))
+  })
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 30))
+  })
+  const toggle = [...host.querySelectorAll('.sev-filterbar .sev-chip')].find((n) =>
+    (n.textContent || '').includes('模型矩阵'),
+  )
+  assert.ok(toggle, 'model matrix chip renders when >= 2 models exist')
+  assert.equal(host.querySelector('.sev-matrix'), null, 'matrix starts collapsed')
+  await act(async () => {
+    toggle.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  })
+  const matrix = host.querySelector('.sev-matrix')
+  assert.ok(matrix, 'matrix expands on click')
+  assert.match(matrix.textContent || '', /deepseek\/v3/)
+  assert.match(matrix.textContent || '', /anthropic\/claude/)
+  assert.match(matrix.textContent || '', /91\.0/)
+  assert.match(matrix.textContent || '', /76\.0/)
+  await act(async () => {
+    toggle.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  })
+  assert.equal(host.querySelector('.sev-matrix'), null, 'matrix collapses on second click')
+})
+
+test('dark mode uses real DSH foreground, base layer, and business-primary tokens', async () => {
+  const { window, registrations, React } = await mountClient()
+  const Panel = registrations.find((item) => item.registration.name === 'main').Component
+  const Turn = registrations.find((item) => item.registration.name === 'conversation.chat.turnTail').Component
+  const { host, root } = createHost(window, { height: '800px' })
+  try {
+    await act(async () => {
+      root.render(
+        React.createElement(
+          React.Fragment,
+          null,
+          React.createElement(Panel),
+          React.createElement(Turn, { sessionId: 'session-abc', turn: { turn: 2, status: 'closed' } }),
+        ),
+      )
+    })
+    const css = [...host.querySelectorAll('style')].map((n) => n.textContent || '').join('\n')
+    assert.match(
+      css,
+      /\.sev-btn--primary\{[^}]*color:var\(--dsw-alias-label-primary-foreground/,
+      'primary button uses inverted foreground token so dark mode is not white-on-white',
+    )
+    assert.match(
+      css,
+      /\.sev-panel\{[^}]*background:var\(--dsw-alias-bg-base/,
+      'board canvas uses bg-base so cards (bg-layer-1) elevate cleanly in dark mode',
+    )
+    assert.match(
+      css,
+      /\.sev-switch input:checked \+ i\{background:var\(--dsw-alias-state-business-primary/,
+      'checked switch uses business-primary blue so white thumb stays visible in dark mode',
+    )
+  } finally {
+    await act(async () => {
+      root.unmount()
+    })
+  }
+})
+
+test('P1-6: Shift+Tab immediately after opening dialog wraps to last focusable element', async () => {
+  const { window, registrations, React } = await mountClient()
+  const Panel = registrations.find((item) => item.registration.name === 'main').Component
+  const { host, root } = createHost(window, { height: '800px' })
+  try {
+    await act(async () => {
+      root.render(React.createElement(Panel))
+    })
+    await waitFor(() => Boolean(host.querySelector('.sev-card')))
+    const configBtn = [...host.querySelectorAll('.sev-head-actions .sev-btn')].find(
+      (n) => (n.textContent || '').trim() === '配置',
+    )
+    assert.ok(configBtn)
+    await act(async () => {
+      configBtn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    })
+    await waitFor(() => Boolean(host.querySelector('[role="dialog"] button')))
+    const dialog = host.querySelector('[role="dialog"]') as HTMLElement
+    assert.equal(window.document.activeElement, dialog)
+    const buttons = [...dialog.querySelectorAll<HTMLElement>('button,input')].filter(
+      (el) => !(el as HTMLButtonElement).disabled,
+    )
+    assert.ok(buttons.length >= 2)
+    let prevented = false
+    const ev = new window.KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true })
+    ev.preventDefault = () => {
+      prevented = true
+    }
+    await act(async () => {
+      dialog.dispatchEvent(ev)
+    })
+    assert.equal(prevented, true, 'Shift+Tab on dialog root must be trapped')
+    assert.equal(
+      window.document.activeElement,
+      buttons[buttons.length - 1],
+      'Shift+Tab on dialog root focuses last focusable control',
+    )
+  } finally {
+    await act(async () => {
+      root.unmount()
+    })
+  }
+})
+
+test('P1-4 & P2-06 UI: failed catalog scan, both security counts, omitted note, strict preset, matrix cap note', async () => {
+  const models = ['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7']
+  const report = {
+    ...REPORT,
+    catalog: {
+      totalSkills: 10,
+      activeSkills: 1,
+      unusedSkills: 9,
+      complete: false,
+      discoveryComplete: true,
+      auditComplete: false,
+      omittedCount: 2,
+      scanStatus: 'partial',
+      estimatedCatalogTokensPerTurn: 500,
+      unusedCatalogTokensPerTurn: 400,
+      unused: [
+        {
+          skill: 'broken-skill',
+          source: 'user-dsh',
+          path: null,
+          catalogTokens: 90,
+          catalogChars: 100,
+          catalogTruncated: false,
+          modelInvocable: true,
+          staticScore: null,
+          failedChecks: [],
+          security: { critical: 1, warning: 2, info: 0 },
+          scanStatus: 'failed',
+          description: '',
+        },
+      ],
+    },
+    skills: [
+      {
+        ...REPORT.skills[0],
+        stats: {
+          ...REPORT.skills[0].stats,
+          models: Object.fromEntries(models.map((m) => [m, 1])),
+        },
+        modelBreakdown: models.map((m) => ({
+          model: m,
+          loads: 1,
+          score: 80,
+          grade: 'B',
+          errRate: 0,
+          tokensPerLoad: 100,
+        })),
+      },
+    ],
+  }
+  const { window, registrations, React } = await mountClient({
+    report,
+    settings: { fields: SETTINGS_FIXTURE.fields, values: { redactCorrections: true } },
+  })
+  const Panel = registrations.find((item) => item.registration.name === 'main').Component
+  const Config = registrations.find((item) => item.registration.name === 'plugins.bundle.config').Component
+  const { host, root } = createHost(window, { height: '800px' })
+  await act(async () => {
+    root.render(React.createElement(Panel))
+  })
+  await waitFor(() => Boolean(host.querySelector('.sev-catalog-bar')))
+  await act(async () => {
+    host.querySelector('.sev-catalog-head .sev-chip')?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  })
+  const catText = host.querySelector('.sev-catalog-bar')?.textContent || ''
+  assert.match(catText, /扫描失败/, 'failed unused skill must not display 正常')
+  assert.match(catText, /1C/, 'displays critical count')
+  assert.match(catText, /2W/, 'displays warning count alongside critical')
+  assert.match(catText, /2/, 'discloses omitted count')
+
+  await act(async () => {
+    const matToggle = [...host.querySelectorAll('.sev-filterbar .sev-chip')].find((n) =>
+      (n.textContent || '').includes('模型矩阵'),
+    )
+    matToggle?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  })
+  const matText = host.querySelector('.sev-matrix-card')?.textContent || ''
+  assert.match(matText, /6\s*\/\s*7/, 'matrix discloses truncated model count')
+
+  // Strict boolean preset match: missing promptHint must not match privacy preset
+  const { host: cfgHost, root: cfgRoot } = createHost(window)
+  await act(async () => {
+    cfgRoot.render(React.createElement(Config, { view: 'page' }))
+  })
+  await waitFor(() => Boolean(cfgHost.querySelector('.sev-presets')))
+  const privacyPreset = [...cfgHost.querySelectorAll('.sev-presets .sev-chip')].find((n) =>
+    (n.textContent || '').includes('隐私优先'),
+  )
+  assert.equal(
+    privacyPreset?.classList.contains('sev-chip--on'),
+    false,
+    'missing promptHint must not match privacy preset',
+  )
+})

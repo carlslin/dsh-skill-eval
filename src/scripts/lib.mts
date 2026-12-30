@@ -68,20 +68,73 @@ export function expectedVersion(fallback: string): string {
   return process.env.DSH_SKILL_EVAL_VERSION || fallback
 }
 
+/** Strip query string and hash before printing a base URL (never leak ?token=). */
+export function displayBaseUrl(base: string): string {
+  try {
+    const parsed = new URL(base)
+    return `${parsed.origin}${parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/$/, '')}`
+  } catch {
+    return base.replace(/[?#].*$/, '')
+  }
+}
+
+const sessionCookies = new Map<string, string>()
+
+async function authCookieFor(base: string, timeoutMs: number): Promise<{ cleanBase: string; cookie: string | null }> {
+  let parsed: URL
+  try {
+    parsed = new URL(base)
+  } catch {
+    return { cleanBase: base, cookie: null }
+  }
+  const cleanBase = `${parsed.origin}${parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/$/, '')}`
+  const existing = sessionCookies.get(parsed.origin)
+  if (existing) return { cleanBase, cookie: existing }
+  const token = parsed.searchParams.get('token') || process.env.DSH_WEB_TOKEN || ''
+  if (!token) return { cleanBase, cookie: null }
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    const handshakeUrl = `${parsed.origin}/?token=${encodeURIComponent(token)}`
+    const response = await fetch(handshakeUrl, { redirect: 'manual', signal: controller.signal })
+    const rawCookies =
+      typeof response.headers.getSetCookie === 'function'
+        ? response.headers.getSetCookie()
+        : [response.headers.get('set-cookie')].filter((item): item is string => Boolean(item))
+    const cookie = rawCookies
+      .map((item) => item.split(';')[0])
+      .filter(Boolean)
+      .join('; ')
+    if (cookie) {
+      sessionCookies.set(parsed.origin, cookie)
+      return { cleanBase, cookie }
+    }
+  } catch {
+    // fall through without cookie; the subsequent GET will report the HTTP error
+  } finally {
+    clearTimeout(timer)
+  }
+  return { cleanBase, cookie: null }
+}
+
 /**
  * GET with a timeout and a content-type assertion. Returns `{body, type}` and
  * throws an error whose message names the URL, like the old inline helpers.
+ * If `base` carries `?token=...` (DSH 0.4.x auth), exchanges it once for a
+ * session cookie and reuses that cookie for the same origin.
  */
 export async function httpGet(
   base: string,
   pathname: string,
   { expectType, timeoutMs = 5000 }: { expectType?: string; timeoutMs?: number } = {},
 ): Promise<{ body: string; type: string }> {
-  const url = base + pathname
+  const { cleanBase, cookie } = await authCookieFor(base, timeoutMs)
+  const url = cleanBase + pathname
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
-    const response = await fetch(url, { signal: controller.signal })
+    const headers: Record<string, string> = cookie ? { cookie } : {}
+    const response = await fetch(url, { headers, signal: controller.signal })
     const body = await response.text()
     const type = response.headers.get('content-type') || ''
     if (!response.ok) throw new Error(`${url} → HTTP ${response.status}`)

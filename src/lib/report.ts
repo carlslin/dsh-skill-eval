@@ -1,5 +1,13 @@
 import { EventStore, resolveDataDir, foldSamples } from './store.ts'
-import { RUBRIC_VERSION, aggregate, normalizeWeights, resolveThresholds, scoreSkill, staticProfile } from './score.ts'
+import {
+  RUBRIC_VERSION,
+  aggregate,
+  estimateCatalogTokens,
+  normalizeWeights,
+  resolveThresholds,
+  scoreSkill,
+  staticProfile,
+} from './score.ts'
 export { normalizeWeights, resolveThresholds }
 import { EDIT_DIMENSIONS } from './dimensions.ts'
 import { bootstrapCI, type Interval95 } from './stats.ts'
@@ -322,7 +330,329 @@ export function modelMixOf(models: Record<string, number> | null | undefined): M
     .sort((a, b) => b.loads - a.loads || a.model.localeCompare(b.model))
 }
 
+export type ScanStatus = 'passed' | 'findings' | 'unavailable' | 'failed'
+export type CatalogScanStatus = 'passed' | 'findings' | 'partial' | 'failed' | 'empty'
+
 /** A static profile, live from the catalog or normalised from a recorded `static` event. */
+export interface UnusedSkillEntry {
+  skill: string
+  source: string | null
+  path: string | null
+  catalogTokens: number
+  catalogChars: number
+  catalogTruncated: boolean
+  modelInvocable: boolean
+  staticScore: number | null
+  failedChecks: Array<{ id: string; fraction: number }>
+  security: { critical: number; warning: number; info: number } | null
+  scanStatus: ScanStatus
+  description: string
+}
+
+export interface CatalogAudit {
+  totalSkills: number
+  activeSkills: number
+  unusedSkills: number
+  complete: boolean
+  discoveryComplete: boolean
+  auditComplete: boolean
+  omittedCount: number
+  scanStatus: CatalogScanStatus
+  estimatedCatalogTokensPerTurn: number
+  unusedCatalogTokensPerTurn: number
+  unused: UnusedSkillEntry[]
+}
+
+const emptyCatalogAudit = (scanStatus: CatalogScanStatus = 'empty', discoveryComplete = true): CatalogAudit => ({
+  totalSkills: 0,
+  activeSkills: 0,
+  unusedSkills: 0,
+  complete: discoveryComplete && scanStatus !== 'failed',
+  discoveryComplete,
+  auditComplete: scanStatus !== 'failed',
+  omittedCount: 0,
+  scanStatus,
+  estimatedCatalogTokensPerTurn: 0,
+  unusedCatalogTokensPerTurn: 0,
+  unused: [],
+})
+
+const isFiniteTs = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
+
+function normalizeStaticRecord(record: StoredRecord): StaticQuality | null {
+  if (!record || !record.static || typeof record.static !== 'object' || Array.isArray(record.static)) return null
+  const raw = record.static as Host
+  const text = (value: unknown) =>
+    typeof value === 'string' ? value : value === null || value === undefined ? '' : String(value)
+  const num = (value: unknown, fallback = 0) => {
+    const n = Number(value)
+    return Number.isFinite(n) && n >= 0 ? n : fallback
+  }
+  const check = (entry: Host) =>
+    entry && typeof entry === 'object'
+      ? {
+          ...entry,
+          fraction: entry.fraction === null && entry.skipped === true ? null : num(entry.fraction),
+          points: num(entry.points),
+          weight: num(entry.weight),
+        }
+      : null
+  type Check = { id: string; label?: string; fraction: number | null; points: number; weight: number }
+  const isCheck = (entry: Check | null): entry is Check => Boolean(entry)
+  const checks = (Array.isArray(raw.checks) ? raw.checks : []).map(check).filter(isCheck)
+  const failedChecks = (
+    Array.isArray(raw.failedChecks)
+      ? raw.failedChecks
+      : checks.filter((c: Check) => c.fraction !== null && c.fraction < 1)
+  )
+    .map(check)
+    .filter(isCheck)
+  const integrity =
+    raw.integrity && typeof raw.integrity === 'object'
+      ? {
+          checked: num(raw.integrity.checked),
+          missing: Array.isArray(raw.integrity.missing)
+            ? raw.integrity.missing.filter((item: unknown) => typeof item === 'string')
+            : [],
+        }
+      : null
+  return {
+    name: text(raw.name),
+    description: text(raw.description),
+    catalogDescription: text(raw.catalogDescription),
+    catalogTruncated: raw.catalogTruncated === true,
+    catalogComplete: raw.catalogComplete !== false,
+    modelInvocable: raw.modelInvocable !== false,
+    whenToUse: text(raw.whenToUse),
+    bodyLines: num(raw.bodyLines),
+    sectionCount: num(raw.sectionCount),
+    source: raw.source ?? null,
+    provider: raw.provider ?? null,
+    path: raw.path ?? null,
+    resolved: raw.resolved === true,
+    contentHash: typeof raw.contentHash === 'string' && raw.contentHash.length > 0 ? raw.contentHash : null,
+    integrity,
+    checks,
+    modality:
+      raw.modality === 'procedure' ||
+      raw.modality === 'advisory' ||
+      raw.modality === 'format' ||
+      raw.modality === 'unknown'
+        ? raw.modality
+        : null,
+    rubricVersion: typeof raw.rubricVersion === 'string' ? raw.rubricVersion : null,
+    security: normalizeSecurityReport(raw.security),
+    score:
+      raw.score !== null && raw.score !== undefined && Number.isFinite(Number(raw.score)) ? Number(raw.score) : null,
+    failedChecks,
+    capturedAt: record.at,
+    origin: 'recorded',
+  }
+}
+
+export interface SkillVersion {
+  label: string
+  hash: string | null
+  at: number | null
+  loads: number
+  score: number | null
+  grade: string | null
+  errRate: number | null
+  tokensPerLoad: number | null
+  delta: number | null
+  regressed: boolean
+}
+
+export function skillVersionsOf({
+  statics,
+  edits,
+  samples,
+  fallbackStatic,
+  score,
+  aggregate: agg,
+  minSamples = 3,
+}: {
+  statics: readonly StoredRecord[]
+  edits: readonly StoredRecord[]
+  samples: readonly FoldedSample[]
+  fallbackStatic?: StaticQuality | null
+  score: (
+    subset: FoldedSample[],
+    versionStatic?: StaticQuality | null,
+  ) => { total: number | null; grade: string | null }
+  aggregate: (subset: FoldedSample[]) => {
+    loads: number
+    errRate: number | null
+    tokensPerLoad: number | null
+  }
+  minSamples?: number
+}): SkillVersion[] {
+  if (samples.length === 0) return []
+  type Boundary = {
+    at: number
+    hash: string | null
+    source: 'static' | 'edit'
+    profile: StaticQuality | null
+  }
+  const boundaries: Boundary[] = []
+  const staticByWindowId = new Map<string, { hash: string; profile: StaticQuality; at: number | null }>()
+  let lastHash: string | null = null
+  const sortedStatics = [...statics]
+    .filter((record) => record && record.static && typeof record.static === 'object')
+    .sort((a, b) => (isFiniteTs(a.at) ? a.at : Infinity) - (isFiniteTs(b.at) ? b.at : Infinity))
+  for (const record of sortedStatics) {
+    const profile = normalizeStaticRecord(record)
+    if (!profile) continue
+    const hash = profile.contentHash ?? null
+    if (hash && typeof record.windowId === 'string' && record.windowId.length > 0) {
+      staticByWindowId.set(record.windowId, { hash, profile, at: isFiniteTs(record.at) ? record.at : null })
+    }
+    if (!isFiniteTs(record.at)) continue
+    if (!hash || hash === lastHash) continue
+    lastHash = hash
+    boundaries.push({ at: record.at, hash, source: 'static', profile })
+  }
+  const sortedEdits = [...edits].filter((record) => record && isFiniteTs(record.at)).sort((a, b) => a.at - b.at)
+  for (const edit of sortedEdits) {
+    const at = edit.at
+    const hash = typeof edit.diffHash === 'string' && edit.diffHash.length > 0 ? edit.diffHash : null
+    // Only deduplicate an edit against a nearby boundary when hashes agree or one side lacks a hash.
+    const dup = boundaries.some((b) => Math.abs(b.at - at) <= 10_000 && (!hash || !b.hash || b.hash === hash))
+    if (dup) continue
+    boundaries.push({ at, hash, source: 'edit', profile: null })
+  }
+  boundaries.sort((a, b) => a.at - b.at)
+  if (boundaries.length === 0) {
+    const stats = agg([...samples])
+    const scored = score([...samples], fallbackStatic)
+    return [
+      {
+        label: 'v1',
+        hash: fallbackStatic?.contentHash ?? null,
+        at: isFiniteTs(samples[0]?.at) ? samples[0].at : null,
+        loads: stats.loads,
+        score: scored.total,
+        grade: scored.grade,
+        errRate: stats.errRate,
+        tokensPerLoad: stats.tokensPerLoad,
+        delta: null,
+        regressed: false,
+      },
+    ]
+  }
+  // Assign each sample to a boundary index (or -1 for truly pre-boundary samples).
+  const buckets = new Map<number, FoldedSample[]>()
+  const push = (idx: number, sample: FoldedSample) => {
+    const list = buckets.get(idx) ?? []
+    list.push(sample)
+    buckets.set(idx, list)
+  }
+  for (const sample of samples) {
+    const winId =
+      sample.sessionId && sample.callId
+        ? sample.via === 'invocation'
+          ? `inv:${sample.sessionId}:${sample.callId}`
+          : `${sample.sessionId}:${sample.callId}`
+        : null
+    const boundStatic = winId ? staticByWindowId.get(winId) : undefined
+    if (boundStatic) {
+      let matchIdx = -1
+      for (let i = 0; i < boundaries.length; i += 1) {
+        if (boundaries[i].hash === boundStatic.hash) {
+          matchIdx = i
+          if (isFiniteTs(sample.at) && boundaries[i].at <= sample.at) continue
+          break
+        }
+      }
+      if (matchIdx >= 0) {
+        push(matchIdx, sample)
+        continue
+      }
+    }
+    if (!isFiniteTs(sample.at)) {
+      push(boundaries.length - 1, sample)
+      continue
+    }
+    if (sample.at < boundaries[0].at) {
+      // Legacy async static captured right after first load folds into boundaries[0].
+      if (boundaries[0].source === 'static' && sample.at >= boundaries[0].at - 5_000) {
+        push(0, sample)
+      } else {
+        push(-1, sample)
+      }
+      continue
+    }
+    let idx = 0
+    for (let i = 0; i < boundaries.length; i += 1) {
+      if (sample.at >= boundaries[i].at) idx = i
+      else break
+    }
+    push(idx, sample)
+  }
+  const segments: Array<{
+    hash: string | null
+    at: number | null
+    profile: StaticQuality | null | undefined
+    subset: FoldedSample[]
+  }> = []
+  const preSamples = buckets.get(-1) ?? []
+  if (preSamples.length > 0) {
+    segments.push({
+      hash: null,
+      at: isFiniteTs(preSamples[0]?.at) ? preSamples[0].at : null,
+      profile: fallbackStatic,
+      subset: preSamples,
+    })
+  }
+  for (let i = 0; i < boundaries.length; i += 1) {
+    const subset = buckets.get(i) ?? []
+    if (subset.length === 0 && i < boundaries.length - 1) continue
+    segments.push({
+      hash: boundaries[i].hash,
+      at: boundaries[i].at,
+      profile: boundaries[i].profile ?? fallbackStatic,
+      subset,
+    })
+  }
+  const out: SkillVersion[] = []
+  let prevScored: SkillVersion | null = null
+  let prevReliable: SkillVersion | null = null
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i]
+    const stats = agg(seg.subset)
+    const scored = seg.subset.length > 0 ? score(seg.subset, seg.profile) : { total: null, grade: null }
+    const delta =
+      prevScored && typeof prevScored.score === 'number' && typeof scored.total === 'number'
+        ? Math.round((scored.total - prevScored.score) * 10) / 10
+        : null
+    const regressed = Boolean(
+      prevReliable &&
+      stats.loads >= minSamples &&
+      typeof prevReliable.score === 'number' &&
+      typeof scored.total === 'number' &&
+      scored.total <= prevReliable.score - 5,
+    )
+    const entry: SkillVersion = {
+      label: `v${i + 1}`,
+      hash: seg.hash,
+      at: seg.at,
+      loads: stats.loads,
+      score: scored.total,
+      grade: scored.grade,
+      errRate: stats.errRate,
+      tokensPerLoad: stats.tokensPerLoad,
+      delta,
+      regressed,
+    }
+    out.push(entry)
+    if (typeof entry.score === 'number') {
+      prevScored = entry
+      if (entry.loads >= minSamples) prevReliable = entry
+    }
+  }
+  return out
+}
+
 export interface StaticQuality {
   name?: string
   description?: string
@@ -337,6 +667,7 @@ export interface StaticQuality {
   provider?: string | null
   path?: string | null
   resolved?: boolean
+  contentHash?: string | null
   integrity?: { checked: number; missing?: string[] } | null
   checks?: Array<{
     id: string
@@ -364,13 +695,43 @@ export interface StaticQuality {
 export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
   const store = new EventStore(resolveDataDir(config))
   const staticCache = new Map<string, StaticQuality | null>()
-  let reportCache: { stamp: string; at: number; report: Report } | null = null
+  const inflightStatic = new Map<string, Promise<StaticQuality | null>>()
+  let cacheGeneration = 0
+  let reportCache: { stamp: string; at: number; gen: number; report: Report } | null = null
 
   const invalidate = () => {
+    cacheGeneration += 1
     staticCache.clear()
+    inflightStatic.clear()
     reportCache = null
   }
   const offSkillsChange = ctx.on('skills/change', invalidate)
+
+  async function resolveStaticFromSummary(
+    summary: Host,
+    options: Record<string, unknown>,
+    catalogComplete: boolean,
+    gen: number,
+  ): Promise<{ status: 'ok' | 'unavailable' | 'failed'; profile: StaticQuality | null }> {
+    const name = String(summary?.name ?? '')
+    if (!name) return { status: 'unavailable', profile: null }
+    if (gen === cacheGeneration && staticCache.has(name)) {
+      const cached = staticCache.get(name) ?? null
+      return { status: cached ? 'ok' : 'unavailable', profile: cached }
+    }
+    try {
+      const definition = await ctx.skills.get(name, options)
+      if (!definition) {
+        if (gen === cacheGeneration) staticCache.set(name, null)
+        return { status: 'unavailable', profile: null }
+      }
+      const profile = staticProfile(summary, definition, { catalogComplete })
+      if (gen === cacheGeneration) staticCache.set(name, profile)
+      return { status: profile ? 'ok' : 'unavailable', profile }
+    } catch {
+      return { status: 'failed', profile: null }
+    }
+  }
 
   /**
    * Prefer the live catalog (fresh after an edit) and fall back to the static
@@ -378,101 +739,180 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
    * agent-scoped layer the skill was resolved from.
    */
   async function catalogStatic(name: string): Promise<StaticQuality | null | undefined> {
+    const gen = cacheGeneration
     if (staticCache.has(name)) return staticCache.get(name)
-    let profile: StaticQuality | null = null
+    const inflightKey = `${gen}:${name}`
+    const pending = inflightStatic.get(inflightKey)
+    if (pending) return pending
+    const task = (async () => {
+      let profile: StaticQuality | null = null
+      let sawError = false
+      for (const options of [{}, { cwd: process.cwd() }]) {
+        try {
+          const snapshot =
+            typeof ctx.skills.snapshot === 'function'
+              ? await ctx.skills.snapshot(options)
+              : { skills: await ctx.skills.list(options), complete: true }
+          const summary = (snapshot?.skills ?? []).find((s: Host) => s.name === name)
+          if (!summary) continue
+          const definition = await ctx.skills.get(name, options)
+          profile = staticProfile(summary, definition, { catalogComplete: snapshot?.complete !== false })
+          break
+        } catch {
+          sawError = true
+          profile = null
+        }
+      }
+      if (gen === cacheGeneration && !sawError) staticCache.set(name, profile)
+      return profile
+    })()
+    inflightStatic.set(inflightKey, task)
+    try {
+      return await task
+    } finally {
+      if (inflightStatic.get(inflightKey) === task) inflightStatic.delete(inflightKey)
+    }
+  }
+
+  async function buildCatalogAudit(activeNames: Set<string>, gen: number): Promise<CatalogAudit> {
+    if (!ctx?.skills) return emptyCatalogAudit('empty', true)
+    let snapshot: { skills?: Host[]; complete?: boolean } | null = null
+    let chosenOptions: Record<string, unknown> = {}
+    let sawError = false
     for (const options of [{}, { cwd: process.cwd() }]) {
       try {
-        const snapshot =
+        snapshot =
           typeof ctx.skills.snapshot === 'function'
             ? await ctx.skills.snapshot(options)
-            : { skills: await ctx.skills.list(options), complete: true }
-        const summary = (snapshot?.skills ?? []).find((s: Host) => s.name === name)
-        if (!summary) continue
-        const definition = await ctx.skills.get(name, options)
-        profile = staticProfile(summary, definition, { catalogComplete: snapshot?.complete !== false })
-        break
+            : typeof ctx.skills.list === 'function'
+              ? { skills: await ctx.skills.list(options), complete: true }
+              : null
+        chosenOptions = options
+        sawError = false
+        if (snapshot && Array.isArray(snapshot.skills) && snapshot.skills.length > 0) break
       } catch {
-        profile = null
+        sawError = true
+        snapshot = null
       }
     }
-    staticCache.set(name, profile)
-    return profile
+    if (!snapshot && sawError) return emptyCatalogAudit('failed', false)
+    const rawList = snapshot && Array.isArray(snapshot.skills) ? snapshot.skills : []
+    if (rawList.length === 0) return emptyCatalogAudit('empty', snapshot?.complete !== false)
+    const discoveryComplete = snapshot?.complete !== false
+    const byName = new Map<string, Host>()
+    for (const item of rawList) {
+      if (!item || typeof item.name !== 'string' || item.name.length === 0) continue
+      if (!byName.has(item.name)) byName.set(item.name, item)
+    }
+    let estimatedCatalogTokensPerTurn = 0
+    let unusedCatalogTokensPerTurn = 0
+    const unusedSummaries: Array<{
+      name: string
+      summary: Host
+      catalogDesc: string
+      catalogTruncated: boolean
+      catalogTokens: number
+      modelInvocable: boolean
+    }> = []
+    for (const [name, summary] of byName) {
+      const rawDesc = String(summary.description ?? '')
+        .replace(/\s+/g, ' ')
+        .trim()
+      const catalogDesc = rawDesc.length <= 500 ? rawDesc : `${rawDesc.slice(0, 497)}...`
+      const catalogTruncated = rawDesc.length > 500
+      const modelInvocable = !summary.invocation || summary.invocation.modelInvocable !== false
+      const catalogTokens = estimateCatalogTokens(name, catalogDesc)
+      if (modelInvocable) estimatedCatalogTokensPerTurn += catalogTokens
+      if (!activeNames.has(name)) {
+        if (modelInvocable) unusedCatalogTokensPerTurn += catalogTokens
+        unusedSummaries.push({ name, summary, catalogDesc, catalogTruncated, catalogTokens, modelInvocable })
+      }
+    }
+    // Sort BEFORE slicing so the highest token-tax unused skills are never silently omitted.
+    unusedSummaries.sort((a, b) => b.catalogTokens - a.catalogTokens || a.name.localeCompare(b.name))
+    const AUDIT_LIMIT = 120
+    const targets = unusedSummaries.slice(0, AUDIT_LIMIT)
+    const unused: UnusedSkillEntry[] = new Array(targets.length)
+    let cursor = 0
+    let failedCount = 0
+    let findingsCount = 0
+    const worker = async () => {
+      while (cursor < targets.length) {
+        const index = cursor
+        cursor += 1
+        const item = targets[index]
+        const res = await resolveStaticFromSummary(item.summary, chosenOptions, discoveryComplete, gen)
+        const sp = res.profile
+        const sec = sp?.security ?? null
+        const failedChecks = Array.isArray(sp?.failedChecks) ? sp.failedChecks : []
+        const hasFindings = Boolean(
+          failedChecks.length > 0 || (sec && ((Number(sec.critical) || 0) > 0 || (Number(sec.warning) || 0) > 0)),
+        )
+        const scanStatus: ScanStatus =
+          res.status === 'failed'
+            ? 'failed'
+            : res.status === 'unavailable'
+              ? 'unavailable'
+              : hasFindings
+                ? 'findings'
+                : 'passed'
+        if (scanStatus === 'failed') failedCount += 1
+        if (scanStatus === 'findings') findingsCount += 1
+        unused[index] = {
+          skill: item.name,
+          source: typeof item.summary.source === 'string' ? item.summary.source : (sp?.source ?? null),
+          path: typeof item.summary.path === 'string' ? item.summary.path : (sp?.path ?? null),
+          catalogTokens: item.catalogTokens,
+          catalogChars: item.catalogDesc.length,
+          catalogTruncated: item.catalogTruncated,
+          modelInvocable: item.modelInvocable,
+          staticScore: typeof sp?.score === 'number' ? sp.score : null,
+          failedChecks,
+          security: sec
+            ? {
+                critical: Number(sec.critical) || 0,
+                warning: Number(sec.warning) || 0,
+                info: Number(sec.info) || 0,
+              }
+            : null,
+          scanStatus,
+          description: item.catalogDesc,
+        }
+      }
+    }
+    const workers = Math.min(8, targets.length)
+    await Promise.all(Array.from({ length: workers }, () => worker()))
+    unused.sort((a, b) => b.catalogTokens - a.catalogTokens || (a.staticScore ?? -1) - (b.staticScore ?? -1))
+    const omittedCount = Math.max(0, unusedSummaries.length - targets.length)
+    const auditComplete = omittedCount === 0 && failedCount === 0
+    const complete = discoveryComplete && auditComplete
+    const scanStatus: CatalogScanStatus =
+      !auditComplete || !discoveryComplete ? 'partial' : findingsCount > 0 ? 'findings' : 'passed'
+    const activeSkills = [...byName.keys()].filter((name) => activeNames.has(name)).length
+    return {
+      totalSkills: byName.size,
+      activeSkills,
+      unusedSkills: unusedSummaries.length,
+      complete,
+      discoveryComplete,
+      auditComplete,
+      omittedCount,
+      scanStatus,
+      estimatedCatalogTokensPerTurn,
+      unusedCatalogTokensPerTurn,
+      unused,
+    }
   }
 
   function recordedStatic(records: readonly StoredRecord[], name: string): StaticQuality | null {
-    let latest: (StoredRecord & { static: Host }) | null = null
+    let latest: StoredRecord | null = null
     for (const record of records) {
       if (!record || record.t !== 'static' || record.skill !== name || !record.static) continue
-      if (!latest || (Number(record.at) || 0) >= (Number(latest.at) || 0))
-        latest = record as StoredRecord & { static: Host }
+      const curAt = isFiniteTs(record.at) ? record.at : -Infinity
+      const bestAt = latest && isFiniteTs(latest.at) ? latest.at : -Infinity
+      if (!latest || curAt >= bestAt) latest = record
     }
-    if (!latest || !latest.static || typeof latest.static !== 'object' || Array.isArray(latest.static)) return null
-    // A hand-edited or older store may hold any shape here; normalise it so one
-    // bad record cannot crash advice/report rendering for every skill.
-    const text = (value: unknown) =>
-      typeof value === 'string' ? value : value === null || value === undefined ? '' : String(value)
-    const num = (value: unknown, fallback = 0) => {
-      const n = Number(value)
-      return Number.isFinite(n) && n >= 0 ? n : fallback
-    }
-    const check = (entry: Host) =>
-      entry && typeof entry === 'object'
-        ? {
-            ...entry,
-            fraction: entry.fraction === null && entry.skipped === true ? null : num(entry.fraction),
-            points: num(entry.points),
-            weight: num(entry.weight),
-          }
-        : null
-    type Check = { id: string; label?: string; fraction: number | null; points: number; weight: number }
-    const isCheck = (entry: Check | null): entry is Check => Boolean(entry)
-    const checks = (Array.isArray(latest.static.checks) ? latest.static.checks : []).map(check).filter(isCheck)
-    const failedChecks = (
-      Array.isArray(latest.static.failedChecks)
-        ? latest.static.failedChecks
-        : checks.filter((c: Check) => c.fraction !== null && c.fraction < 1)
-    )
-      .map(check)
-      .filter(isCheck)
-    const integrity =
-      latest.static.integrity && typeof latest.static.integrity === 'object'
-        ? {
-            checked: num(latest.static.integrity.checked),
-            missing: Array.isArray(latest.static.integrity.missing)
-              ? latest.static.integrity.missing.filter((item: unknown) => typeof item === 'string')
-              : [],
-          }
-        : null
-    return {
-      name: text(latest.static.name),
-      description: text(latest.static.description),
-      catalogDescription: text(latest.static.catalogDescription),
-      catalogTruncated: latest.static.catalogTruncated === true,
-      catalogComplete: latest.static.catalogComplete !== false,
-      modelInvocable: latest.static.modelInvocable !== false,
-      whenToUse: text(latest.static.whenToUse),
-      bodyLines: num(latest.static.bodyLines),
-      sectionCount: num(latest.static.sectionCount),
-      source: latest.static.source ?? null,
-      provider: latest.static.provider ?? null,
-      path: latest.static.path ?? null,
-      resolved: latest.static.resolved === true,
-      integrity,
-      checks,
-      modality:
-        latest.static.modality === 'procedure' ||
-        latest.static.modality === 'advisory' ||
-        latest.static.modality === 'format' ||
-        latest.static.modality === 'unknown'
-          ? latest.static.modality
-          : null,
-      rubricVersion: typeof latest.static.rubricVersion === 'string' ? latest.static.rubricVersion : null,
-      security: normalizeSecurityReport(latest.static.security),
-      score: Number.isFinite(Number(latest.static.score)) ? Number(latest.static.score) : null,
-      failedChecks,
-      capturedAt: latest.at,
-      origin: 'recorded',
-    }
+    return latest ? normalizeStaticRecord(latest) : null
   }
 
   async function resolveStatic(
@@ -492,17 +932,24 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
     // The panel polls and each turn strip asks once; reuse the last report while
     // the store has not changed (EventStore.version) and settings are unchanged.
     const stamp = await store.stamp()
+    const gen = cacheGeneration
     const hasFilter =
       Boolean(options.skill) || (typeof options.sinceMs === 'number' && Number.isFinite(options.sinceMs))
-    if (!hasFilter && reportCache && reportCache.stamp === stamp && Date.now() - reportCache.at < 2000) {
+    if (
+      !hasFilter &&
+      reportCache &&
+      reportCache.gen === gen &&
+      reportCache.stamp === stamp &&
+      Date.now() - reportCache.at < 2000
+    ) {
       return reportCache.report
     }
-    const report = await compute(options)
-    if (!hasFilter) reportCache = { stamp, at: Date.now(), report }
+    const report = await compute(options, gen)
+    if (!hasFilter && gen === cacheGeneration) reportCache = { stamp, at: Date.now(), gen, report }
     return report
   }
 
-  async function compute(options: { skill?: string; sinceMs?: number }) {
+  async function compute(options: { skill?: string; sinceMs?: number }, gen = cacheGeneration) {
     const allRecords = await store.readAll()
     const sinceMs = typeof options.sinceMs === 'number' && Number.isFinite(options.sinceMs) ? options.sinceMs : null
     const records =
@@ -532,10 +979,10 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
       const sp = await resolveStatic(group.skill, records)
       // The point estimate and every bootstrap draw must use the same scoring
       // options, or the interval can exclude the score it belongs to.
-      const scoreSamples = (samples: FoldedSample[]) =>
+      const scoreSamples = (samples: FoldedSample[], overrideStatic?: StaticQuality | null) =>
         scoreSkill({
           stats: aggregate(samples, { cacheReadWeight }),
-          static: sp,
+          static: overrideStatic !== undefined ? overrideStatic : sp,
           weights,
           thresholds,
           minSamples,
@@ -587,6 +1034,16 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
           }),
       })
       const editHistory = editHistoryOf({ edits: skillEdits, samples: group.samples, score: scoreSubset })
+      const skillStatics = records.filter((record) => record && record.t === 'static' && record.skill === group.skill)
+      const versions = skillVersionsOf({
+        statics: skillStatics,
+        edits: skillEdits,
+        samples: group.samples,
+        fallbackStatic: sp,
+        score: scoreSamples,
+        aggregate: (subset) => aggregate(subset, { cacheReadWeight }),
+        minSamples,
+      })
       const advice = buildAdvice({
         stats,
         static: sp,
@@ -650,6 +1107,7 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
         modelBreakdown,
         editImpact,
         editHistory,
+        versions,
         advice,
         topAdvice: topAdvice(advice, Math.min(config.maxAdvice ?? 3, adviceBudget)),
       })
@@ -679,11 +1137,15 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
       }
     }
     visibleSteps.sort((a, b) => (a.at ?? 0) - (b.at ?? 0))
+    const catalog = options.skill
+      ? emptyCatalogAudit()
+      : await buildCatalogAudit(new Set(entries.map((entry) => entry.skill)), gen)
     const report = {
       generatedAt: new Date().toISOString(),
       dataDir: store.dir,
       mcpServers: mcpRows,
       mcpAdvice,
+      catalog,
       // The alert line the board draws on the latency chart must be the same
       // threshold the advice uses, otherwise the chart celebrates a server the
       // advice calls slow (or the reverse). The per-tool thresholds ship too so

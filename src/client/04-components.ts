@@ -64,6 +64,13 @@ function CopyIcon(props: { size?: number }) {
   ])
 }
 
+function CodeIcon(props: { size?: number }) {
+  return svgIcon(props?.size || 14, [
+    h('path', { key: 'p1', d: 'M8 7l-4 5 4 5' }),
+    h('path', { key: 'p2', d: 'M16 7l4 5-4 5' }),
+  ])
+}
+
 function DownloadIcon(props: { size?: number }) {
   return svgIcon(props?.size || 14, [
     h('path', { key: 'p1', d: 'M12 3v12m0 0l-4-4m4 4l4-4' }),

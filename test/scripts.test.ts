@@ -93,3 +93,36 @@ test('the packaging doctor catches a broken package instead of crashing on ENOEN
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('httpGet performs ?token= handshake and forwards session cookie', async () => {
+  const http = await import('node:http')
+  const { httpGet } = await import('../src/scripts/lib.mts')
+  let sawCookie = ''
+  const server = http.createServer((req, res) => {
+    const reqUrl = new URL(req.url || '/', 'http://127.0.0.1')
+    if (reqUrl.searchParams.get('token') === 'secret-tok') {
+      res.writeHead(303, { 'set-cookie': 'dsh_sess=abc123; Path=/; HttpOnly', location: '/' })
+      res.end()
+      return
+    }
+    sawCookie = String(req.headers.cookie || '')
+    if (sawCookie.includes('dsh_sess=abc123')) {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end('{"ok":true}')
+      return
+    }
+    res.writeHead(401, { 'content-type': 'text/plain' })
+    res.end('unauthorized')
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+  try {
+    const port = (server.address() as { port: number }).port
+    const { body } = await httpGet(`http://127.0.0.1:${port}/?token=secret-tok`, '/skill-eval/data', {
+      expectType: 'json',
+    })
+    assert.equal(body, '{"ok":true}')
+    assert.match(sawCookie, /dsh_sess=abc123/)
+  } finally {
+    server.close()
+  }
+})

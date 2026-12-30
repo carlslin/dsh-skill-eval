@@ -1,6 +1,12 @@
 // Pure-SVG charts for the board panel. No chart library: the bundle stays a
 // single self-contained file, and every chart gets an aria-label with its data.
-const CHART_COLORS = { green: '#2f9e44', yellow: '#d97706', amber: '#c9a227', red: '#c92a2a', blue: '#4d6bfe' }
+const CHART_COLORS = {
+  green: 'var(--dsw-alias-state-success-primary, #2f9e44)',
+  yellow: 'var(--dsw-alias-state-warn-primary, #d97706)',
+  amber: 'var(--dsw-alias-state-warn-primary, #d97706)',
+  red: 'var(--dsw-alias-state-error-primary, #c92a2a)',
+  blue: 'var(--dsw-alias-state-business-primary, #4d6bfe)',
+}
 
 function ChartCard(props: { title: string; hint?: string; solo?: boolean; children?: ReactNode }) {
   return h(

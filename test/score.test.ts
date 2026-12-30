@@ -5,6 +5,7 @@ import {
   bootstrapCallRate,
   bootstrapRate,
   aggregate,
+  estimateCatalogTokens,
   gradeOf,
   isCorrection,
   median,
@@ -532,4 +533,34 @@ test('median avoids overflow on large finite values and aggregate ignores invali
 
 test('gradeOf sorts inverted thresholds consistently with scoreSkill', () => {
   assert.equal(gradeOf(75, { excellent: 50, good: 90, pass: 70 }), 'B')
+})
+
+test('estimateCatalogTokens scales for English, CJK, and empty descriptions', () => {
+  const empty = estimateCatalogTokens('', '')
+  const shortEn = estimateCatalogTokens('pdf-tools', 'Use when editing PDF files.')
+  const longEn = estimateCatalogTokens(
+    'pdf-tools',
+    'Use when editing, splitting, merging, annotating, rotating, extracting text from, or exporting PDF files across workflows.',
+  )
+  const zh = estimateCatalogTokens('skill-zh', '当用户需要提取、合并、拆分或标注 PDF 文件时使用。')
+  assert.equal(empty, 12)
+  assert.ok(shortEn > empty, 'short English description costs more than overhead')
+  assert.ok(longEn > shortEn, 'longer English description costs more tokens')
+  assert.ok(zh > shortEn, 'CJK characters carry higher token density than same-length ASCII')
+})
+
+test('staticProfile emits contentHash that changes when body text changes with identical line count', () => {
+  const a = staticProfile(GOOD_SKILL, { content: 'line one\nline two\nline three' })
+  const b = staticProfile(GOOD_SKILL, { content: 'line one\nline TWO changed\nline three' })
+  const aAgain = staticProfile(GOOD_SKILL, { content: 'line one\nline two\nline three' })
+  assert.ok(a?.contentHash && typeof a.contentHash === 'string' && /^[0-9a-f]{8}$/.test(a.contentHash))
+  assert.equal(a.contentHash, aAgain?.contentHash, 'same content produces deterministic contentHash')
+  assert.notEqual(a.contentHash, b?.contentHash, 'body edit with same line count changes contentHash')
+})
+
+test('staticProfile emits non-null contentHash when only whenToUse is set', () => {
+  const a = staticProfile({ name: 'x', description: '', whenToUse: 'Use for alpha.' }, { content: '' })
+  const b = staticProfile({ name: 'x', description: '', whenToUse: 'Use for beta.' }, { content: '' })
+  assert.ok(a?.contentHash && b?.contentHash, 'whenToUse-only skill gets contentHash')
+  assert.notEqual(a.contentHash, b.contentHash, 'whenToUse change alters contentHash')
 })

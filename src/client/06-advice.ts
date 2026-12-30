@@ -134,6 +134,7 @@ function CopySkillIssuesButton(props: { skill: SkillData; t: Texts; lang: string
       'aria-label': label,
       onClick: copy,
     },
+    h(CopyIcon, { size: 12 }),
     h(
       'span',
       { role: 'status', 'aria-live': 'polite' },

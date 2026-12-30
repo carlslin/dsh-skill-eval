@@ -4,7 +4,9 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { EventStore } from '../src/lib/store.ts'
-import { renderMcpMarkdown, renderSkillMarkdown } from '../src/lib/render.ts'
+import { renderCatalogMarkdown, renderMcpMarkdown, renderSkillMarkdown } from '../src/lib/render.ts'
+import { runReport } from '../src/lib/tools.ts'
+import { handleSkillEvalCommand } from '../src/lib/command.ts'
 import {
   bootstrapCI,
   createAnalyzer,
@@ -976,4 +978,560 @@ test('bootstrapCI honours options.level quantiles instead of fixing 95%', () => 
   assert.ok(ci95 && ci50)
   assert.equal(ci50.level, 0.5)
   assert.ok(ci50.high - ci50.low < ci95.high - ci95.low, '50% CI must be strictly narrower than 95% CI')
+})
+
+test('report.catalog audits all installed skills and token tax without polluting report.skills', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'skill-eval-catalog-'))
+  try {
+    const store = new EventStore(dir)
+    const now = Date.now()
+    await store.append({
+      t: 'skill',
+      at: now,
+      sessionId: 's1',
+      skill: 'active-skill',
+      callId: 'c1',
+      ok: true,
+      windowId: 's1:c1',
+    })
+    await store.append({
+      t: 'window',
+      at: now,
+      sessionId: 's1',
+      skill: 'active-skill',
+      windowId: 's1:c1',
+      toolCalls: 2,
+      errors: 0,
+    })
+    await store.queue
+    const catalogSkills = [
+      {
+        name: 'active-skill',
+        description: 'Use when running active tasks.',
+        source: 'user-dsh',
+        provider: 'filesystem',
+        invocation: { modelInvocable: true },
+      },
+      {
+        name: 'zombie-long',
+        description:
+          'Use when performing a very long detailed multi-step enterprise data workflow that has never actually been triggered in any session yet. '.repeat(
+            3,
+          ),
+        source: 'user-agents',
+        provider: 'filesystem',
+        invocation: { modelInvocable: true },
+      },
+      {
+        name: 'zombie-short',
+        description: 'tiny',
+        source: 'builtin',
+        provider: 'filesystem',
+        invocation: { modelInvocable: true },
+      },
+      {
+        name: 'manual-only',
+        description: 'Only invoked manually by user slash command.',
+        source: 'user-dsh',
+        provider: 'filesystem',
+        invocation: { modelInvocable: false },
+      },
+    ]
+    const ctx = {
+      on: () => () => {},
+      skills: {
+        async snapshot() {
+          return { skills: catalogSkills, complete: true }
+        },
+        async list() {
+          return catalogSkills
+        },
+        async get(name: string) {
+          return { content: `# ${name}\n\nBody text.`, path: `/skills/${name}/SKILL.md` }
+        },
+      },
+    }
+    const report = await createAnalyzer(ctx, { dataDir: dir }).build()
+    assert.deepEqual(
+      report.skills.map((entry) => entry.skill),
+      ['active-skill'],
+      'report.skills must still contain only skills with telemetry',
+    )
+    assert.ok(report.catalog, 'report.catalog exists')
+    assert.equal(report.catalog.totalSkills, 4)
+    assert.equal(report.catalog.activeSkills, 1)
+    assert.equal(report.catalog.unusedSkills, 3)
+    assert.equal(report.catalog.complete, true)
+    assert.ok(report.catalog.estimatedCatalogTokensPerTurn > report.catalog.unusedCatalogTokensPerTurn)
+    assert.ok(report.catalog.unusedCatalogTokensPerTurn > 0)
+    assert.equal(report.catalog.unused[0].skill, 'zombie-long', 'unused sorted by catalogTokens desc')
+    assert.ok(report.catalog.unused[0].catalogTokens > report.catalog.unused[1].catalogTokens)
+    const manual = report.catalog.unused.find((item) => item.skill === 'manual-only')
+    assert.equal(manual?.modelInvocable, false)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('report computes skill.versions across contentHash boundaries and flags regression', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'skill-eval-versions-'))
+  try {
+    const store = new EventStore(dir)
+    const t0 = 1_700_000_000_000
+    await store.append({
+      t: 'static',
+      at: t0,
+      skill: 'ver-skill',
+      static: {
+        name: 'ver-skill',
+        description: 'Use when running versioned tasks.',
+        contentHash: 'aaaa1111bbbb2222',
+        bodyLines: 10,
+        sectionCount: 2,
+        resolved: true,
+        checks: [],
+        score: 90,
+        failedChecks: [],
+      },
+    })
+    for (let i = 0; i < 3; i += 1) {
+      await store.append({
+        t: 'skill',
+        at: t0 + 1000 + i * 1000,
+        sessionId: 's1',
+        skill: 'ver-skill',
+        callId: `v1-${i}`,
+        ok: true,
+        windowId: `s1:v1-${i}`,
+      })
+      await store.append({
+        t: 'window',
+        at: t0 + 1100 + i * 1000,
+        sessionId: 's1',
+        skill: 'ver-skill',
+        windowId: `s1:v1-${i}`,
+        toolCalls: 2,
+        errors: 0,
+      })
+    }
+    // New version with different contentHash and worse error rate
+    const t1 = t0 + 20_000
+    await store.append({
+      t: 'static',
+      at: t1,
+      skill: 'ver-skill',
+      static: {
+        name: 'ver-skill',
+        description: 'Use when running versioned tasks.',
+        contentHash: 'cccc3333dddd4444',
+        bodyLines: 10,
+        sectionCount: 2,
+        resolved: true,
+        checks: [],
+        score: 90,
+        failedChecks: [],
+      },
+    })
+    for (let i = 0; i < 3; i += 1) {
+      await store.append({
+        t: 'skill',
+        at: t1 + 1000 + i * 1000,
+        sessionId: 's2',
+        skill: 'ver-skill',
+        callId: `v2-${i}`,
+        ok: true,
+        windowId: `s2:v2-${i}`,
+      })
+      await store.append({
+        t: 'window',
+        at: t1 + 1100 + i * 1000,
+        sessionId: 's2',
+        skill: 'ver-skill',
+        windowId: `s2:v2-${i}`,
+        toolCalls: 2,
+        errors: 2,
+        corrections: ['no, wrong'],
+      })
+    }
+    await store.queue
+    const report = await createAnalyzer(fakeCtx(), { dataDir: dir, minSamples: 3 }).build()
+    const versions = report.skills[0].versions
+    assert.ok(Array.isArray(versions) && versions.length === 2, 'emits v1 and v2')
+    assert.equal(versions[0].label, 'v1')
+    assert.equal(versions[0].hash, 'aaaa1111bbbb2222')
+    assert.equal(versions[0].loads, 3)
+    assert.equal(versions[1].label, 'v2')
+    assert.equal(versions[1].hash, 'cccc3333dddd4444')
+    assert.equal(versions[1].loads, 3)
+    assert.ok(typeof versions[1].delta === 'number' && versions[1].delta < -5)
+    assert.equal(versions[1].regressed, true, 'flags regression when both versions have >= minSamples and score drops')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('runReport view:"catalog" and /skill-eval catalog expose full catalog audit', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'skill-eval-cmd-catalog-'))
+  try {
+    const catalogSkills = [
+      {
+        name: 'unused-alpha',
+        description: 'Use when auditing unused alpha skills in the workspace.',
+        source: 'user-dsh',
+        provider: 'filesystem',
+        invocation: { modelInvocable: true },
+      },
+    ]
+    const ctx = {
+      on: () => () => {},
+      skills: {
+        async snapshot() {
+          return { skills: catalogSkills, complete: true }
+        },
+        async list() {
+          return catalogSkills
+        },
+        async get(name: string) {
+          return { content: `# ${name}\n\nDetails.`, path: `/skills/${name}/SKILL.md` }
+        },
+      },
+    }
+    const analyzer = createAnalyzer(ctx, { dataDir: dir })
+    const deps = {
+      manifestUrl: () => new URL('file:///nonexistent/package.json'),
+      moduleVersion: '1.29.1',
+      diagnostics: {
+        settingsFile: null,
+        settings: {},
+        settingsErrors: [],
+        routes: [],
+        tools: [],
+        inspectProvider: false,
+        warnings: [],
+      },
+    }
+    const md = await runReport(analyzer, { view: 'catalog' }, {}, deps)
+    assert.match(md, /Skill catalog audit/)
+    assert.match(md, /unused-alpha/)
+    const jsonText = await runReport(analyzer, { view: 'catalog', format: 'json' }, {}, deps)
+    const parsed = JSON.parse(jsonText)
+    assert.equal(parsed.catalog.totalSkills, 1)
+    assert.equal(parsed.catalog.unusedSkills, 1)
+
+    const cmd = await handleSkillEvalCommand(analyzer, {}, 'catalog', {
+      settingsDir: dir,
+      settingsKeys: [],
+      ...deps,
+    })
+    assert.equal(cmd.kind, 'success')
+    assert.match(cmd.text, /Skill catalog audit/)
+    assert.match(cmd.text, /unused-alpha/)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('P1-1: async static timestamp after load binds to single v1 without fake v2', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'skill-eval-p1-1-'))
+  try {
+    const store = new EventStore(dir)
+    await store.append({ t: 'skill', at: 100, sessionId: 's', skill: 'a', callId: 'c1', ok: true, windowId: 's:c1' })
+    await store.append({ t: 'window', at: 100, sessionId: 's', skill: 'a', windowId: 's:c1', toolCalls: 1, errors: 0 })
+    await store.append({
+      t: 'static',
+      at: 101,
+      windowId: 's:c1',
+      skill: 'a',
+      static: { name: 'a', contentHash: 'aaaa1111', score: 80, checks: [], failedChecks: [] },
+    })
+    await store.queue
+    const report = await createAnalyzer(fakeCtx(), { dataDir: dir }).build()
+    assert.equal(report.skills[0].versions.length, 1)
+    assert.equal(report.skills[0].versions[0].hash, 'aaaa1111')
+    assert.equal(report.skills[0].versions[0].loads, 1)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('P1-2: historical versions score against their own static snapshot, not latest', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'skill-eval-p1-2-'))
+  try {
+    const store = new EventStore(dir)
+    const t0 = 1_700_000_000_000
+    await store.append({
+      t: 'static',
+      at: t0,
+      skill: 's',
+      static: { name: 's', contentHash: '1111aaaa', score: 100, checks: [], failedChecks: [] },
+    })
+    for (let i = 0; i < 3; i += 1) {
+      await store.append({
+        t: 'skill',
+        at: t0 + i * 100,
+        sessionId: 's1',
+        skill: 's',
+        callId: `a${i}`,
+        ok: true,
+        windowId: `s1:a${i}`,
+      })
+      await store.append({
+        t: 'window',
+        at: t0 + i * 100,
+        sessionId: 's1',
+        skill: 's',
+        windowId: `s1:a${i}`,
+        toolCalls: 2,
+        errors: 0,
+      })
+    }
+    const t1 = t0 + 20_000
+    await store.append({
+      t: 'static',
+      at: t1,
+      skill: 's',
+      static: { name: 's', contentHash: '2222bbbb', score: 0, checks: [], failedChecks: [] },
+    })
+    for (let i = 0; i < 3; i += 1) {
+      await store.append({
+        t: 'skill',
+        at: t1 + i * 100,
+        sessionId: 's2',
+        skill: 's',
+        callId: `b${i}`,
+        ok: true,
+        windowId: `s2:b${i}`,
+      })
+      await store.append({
+        t: 'window',
+        at: t1 + i * 100,
+        sessionId: 's2',
+        skill: 's',
+        windowId: `s2:b${i}`,
+        toolCalls: 2,
+        errors: 0,
+      })
+    }
+    await store.queue
+    const report = await createAnalyzer(fakeCtx(), { dataDir: dir, minSamples: 3 }).build()
+    const [v1, v2] = report.skills[0].versions
+    assert.ok(v1.score !== null && v2.score !== null && v1.score > v2.score, 'v1 uses static 100, v2 uses static 0')
+    assert.ok(typeof v2.delta === 'number' && v2.delta < -5)
+    assert.equal(v2.regressed, true)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('P1-7 & P2-02: low-sample version does not mask regression, distinct edits stay split, null ts ignored', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'skill-eval-p1-7-'))
+  try {
+    const store = new EventStore(dir)
+    const t0 = 1_700_000_000_000
+    await store.append({ t: 'edit', at: null as unknown as number, skill: 's', diffHash: 'bad00000' })
+    await store.append({ t: 'edit', at: '' as unknown as number, skill: 's', diffHash: 'bad00001' })
+    await store.append({
+      t: 'static',
+      at: t0,
+      skill: 's',
+      static: { name: 's', contentHash: 'h1', score: 90, checks: [], failedChecks: [] },
+    })
+    for (let i = 0; i < 3; i += 1) {
+      await store.append({
+        t: 'skill',
+        at: t0 + i * 10,
+        sessionId: 'a',
+        skill: 's',
+        callId: `a${i}`,
+        ok: true,
+        windowId: `a:${i}`,
+      })
+      await store.append({
+        t: 'window',
+        at: t0 + i * 10,
+        sessionId: 'a',
+        skill: 's',
+        windowId: `a:${i}`,
+        toolCalls: 2,
+        errors: 0,
+      })
+    }
+    const t1 = t0 + 20_000
+    await store.append({
+      t: 'static',
+      at: t1,
+      skill: 's',
+      static: { name: 's', contentHash: 'h2', score: 60, checks: [], failedChecks: [] },
+    })
+    await store.append({ t: 'skill', at: t1 + 10, sessionId: 'b', skill: 's', callId: 'b0', ok: true, windowId: 'b:0' })
+    await store.append({
+      t: 'window',
+      at: t1 + 10,
+      sessionId: 'b',
+      skill: 's',
+      windowId: 'b:0',
+      toolCalls: 2,
+      errors: 0,
+    })
+    const t2 = t1 + 5_000
+    await store.append({
+      t: 'static',
+      at: t2,
+      skill: 's',
+      static: { name: 's', contentHash: 'h3', score: 50, checks: [], failedChecks: [] },
+    })
+    for (let i = 0; i < 3; i += 1) {
+      await store.append({
+        t: 'skill',
+        at: t2 + i * 10,
+        sessionId: 'c',
+        skill: 's',
+        callId: `c${i}`,
+        ok: true,
+        windowId: `c:${i}`,
+      })
+      await store.append({
+        t: 'window',
+        at: t2 + i * 10,
+        sessionId: 'c',
+        skill: 's',
+        windowId: `c:${i}`,
+        toolCalls: 2,
+        errors: 0,
+      })
+    }
+    await store.queue
+    const report = await createAnalyzer(fakeCtx(), { dataDir: dir, minSamples: 3 }).build()
+    const versions = report.skills[0].versions
+    assert.equal(versions.length, 3, 'h2 and h3 stay separate despite 5s spacing, null/empty ts ignored')
+    assert.equal(versions[2].regressed, true, 'v3 regressed relative to last reliable v1 despite low-sample v2')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('P1-3 & P1-4: buildCatalogAudit sorts before truncating, scans snapshot once, and reports failures explicitly', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'skill-eval-p1-3-'))
+  try {
+    const skills = Array.from({ length: 125 }, (_, i) => ({
+      name: `unused-${String(i).padStart(3, '0')}`,
+      description: i === 124 ? 'VERY LONG DESCRIPTION '.repeat(20) : 'short',
+      source: 'user-dsh',
+      invocation: { modelInvocable: true },
+    }))
+    let snapshotCalls = 0
+    const ctx = {
+      on: () => () => {},
+      skills: {
+        async snapshot() {
+          snapshotCalls += 1
+          return { skills, complete: true }
+        },
+        async list() {
+          return skills
+        },
+        async get(name: string) {
+          if (name === 'unused-124') throw new Error('read failed')
+          return { content: `# ${name}`, path: `/skills/${name}/SKILL.md` }
+        },
+      },
+    }
+    const report = await createAnalyzer(ctx, { dataDir: dir }).build()
+    assert.equal(snapshotCalls, 1, 'snapshot() called at most once during catalog audit')
+    assert.equal(report.catalog.unusedSkills, 125)
+    assert.equal(report.catalog.unused.length, 120)
+    assert.equal(report.catalog.unused[0].skill, 'unused-124', 'sorted by catalogTokens BEFORE slicing to 120')
+    assert.equal(report.catalog.unused[0].scanStatus, 'failed', 'get() failure reports scanStatus failed')
+    assert.equal(report.catalog.omittedCount, 5)
+    assert.equal(report.catalog.auditComplete, false)
+    assert.equal(report.catalog.complete, false)
+
+    // snapshot() failure must report failed status, not complete:true
+    const failCtx = {
+      on: () => () => {},
+      skills: {
+        async snapshot() {
+          throw new Error('catalog offline')
+        },
+      },
+    }
+    const failReport = await createAnalyzer(failCtx, { dataDir: dir }).build()
+    assert.equal(failReport.catalog.scanStatus, 'failed')
+    assert.equal(failReport.catalog.discoveryComplete, false)
+    assert.equal(failReport.catalog.complete, false)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('P1-5: invalidate prevents in-flight stale resolveStatic from poisoning cache', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'skill-eval-p1-5-'))
+  try {
+    let call = 0
+    let releaseFirst!: () => void
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    const ctx = {
+      on: () => () => {},
+      skills: {
+        async snapshot() {
+          return { skills: [{ name: 'x', description: 'Use when testing race.' }], complete: true }
+        },
+        async get() {
+          call += 1
+          if (call === 1) {
+            await firstGate
+            return { content: 'OLD BODY', path: '/x/SKILL.md' }
+          }
+          return { content: 'NEW BODY', path: '/x/SKILL.md' }
+        },
+      },
+    }
+    const analyzer = createAnalyzer(ctx, { dataDir: dir })
+    const p1 = analyzer.resolveStatic('x')
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    analyzer.invalidate()
+    releaseFirst()
+    const oldResult = await p1
+    const freshResult = await analyzer.resolveStatic('x')
+    assert.ok(oldResult?.contentHash && freshResult?.contentHash)
+    assert.notEqual(freshResult.contentHash, oldResult.contentHash, 'post-invalidate call must not receive stale cache')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('P2-04: renderCatalogMarkdown escapes markdown image/link syntax in source', () => {
+  const md = renderCatalogMarkdown({
+    catalog: {
+      totalSkills: 1,
+      activeSkills: 0,
+      unusedSkills: 1,
+      complete: true,
+      discoveryComplete: true,
+      auditComplete: true,
+      omittedCount: 0,
+      scanStatus: 'passed',
+      estimatedCatalogTokensPerTurn: 50,
+      unusedCatalogTokensPerTurn: 50,
+      unused: [
+        {
+          skill: 'demo',
+          source: '![x](https://example.invalid)',
+          path: null,
+          catalogTokens: 50,
+          catalogChars: 20,
+          catalogTruncated: false,
+          modelInvocable: true,
+          staticScore: 80,
+          failedChecks: [],
+          security: null,
+          scanStatus: 'passed',
+          description: 'desc',
+        },
+      ],
+    },
+  })
+  assert.doesNotMatch(md, /!\[x\]\(/)
 })

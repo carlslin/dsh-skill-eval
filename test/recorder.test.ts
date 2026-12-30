@@ -820,3 +820,124 @@ test('a turn with no skill window still closes its last step at turn end', async
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('editing skill body with identical line count still auto-emits edit boundary using contentHash', async () => {
+  const { dir, store } = await tempStore()
+  const ctx = fakeCtx()
+  let body = 'line one\nline two\nline three'
+  const recorder = createRecorder(
+    ctx,
+    { windowToolCalls: 12 },
+    {
+      store,
+      resolveSkill: async (skill: string) => ({
+        summary: { name: skill, description: 'Use when testing content hash edits.', source: 'user-dsh' },
+        definition: { content: body, path: `/skills/${skill}/SKILL.md` },
+        catalogComplete: true,
+      }),
+    },
+  )
+  try {
+    toolResult(ctx, 'skill', { name: 'hash-skill' })
+    await settle(store)
+    body = 'line one\nline TWO changed\nline three'
+    toolResult(ctx, 'skill', { name: 'hash-skill' })
+    const events = await settle(store)
+    const statics = events.filter((record) => record.t === 'static' && record.skill === 'hash-skill')
+    const edits = events.filter((record) => record.t === 'edit' && record.skill === 'hash-skill')
+    assert.equal(statics.length, 2, 'two static snapshots recorded')
+    const firstHash = (statics[0].static as Fake).contentHash
+    const secondHash = (statics[1].static as Fake).contentHash
+    assert.ok(firstHash && secondHash && firstHash !== secondHash, 'contentHash changed')
+    assert.equal(edits.length, 1, 'auto-emits edit boundary on contentHash change')
+    assert.equal(edits[0].diffHash, secondHash, 'edit diffHash matches new contentHash')
+  } finally {
+    await recorder.dispose()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('static record binds windowId and load timestamp even when resolveSkill is async', async () => {
+  const { dir, store } = await tempStore()
+  const ctx = fakeCtx()
+  const recorder = createRecorder(
+    ctx,
+    { windowToolCalls: 12 },
+    {
+      store,
+      resolveSkill: async (skill: string) => {
+        await new Promise((resolve) => setTimeout(resolve, 25))
+        return {
+          summary: { name: skill, description: 'Use when async.', source: 'user-dsh' },
+          definition: { content: 'async body', path: `/skills/${skill}/SKILL.md` },
+          catalogComplete: true,
+        }
+      },
+    },
+  )
+  try {
+    toolResult(ctx, 'skill', { name: 'async-skill' })
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    const events = await settle(store)
+    const skillRec = events.find((record) => record.t === 'skill' && record.skill === 'async-skill')
+    const staticRec = events.find((record) => record.t === 'static' && record.skill === 'async-skill')
+    assert.ok(skillRec && staticRec)
+    assert.equal(staticRec.windowId, skillRec.windowId, 'static carries matching windowId')
+    assert.equal(staticRec.at, skillRec.at, 'static carries skill load timestamp, not async completion time')
+  } finally {
+    await recorder.dispose()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('legacy static fingerprint without contentHash migrates without emitting a fake edit', async () => {
+  const { dir, store } = await tempStore()
+  const ctx = fakeCtx()
+  await store.append({
+    t: 'static',
+    v: 1,
+    at: 1000,
+    skill: 'migrated-skill',
+    static: {
+      name: 'migrated-skill',
+      catalogDescription: 'Use when migrating.',
+      bodyLines: 1,
+      sectionCount: 0,
+      failedChecks: [],
+    },
+  })
+  await store.queue
+  let body = 'body v1'
+  const recorder = createRecorder(
+    ctx,
+    { windowToolCalls: 12 },
+    {
+      store,
+      resolveSkill: async (skill: string) => ({
+        summary: { name: skill, description: 'Use when migrating.', source: 'user-dsh' },
+        definition: { content: body, path: `/skills/${skill}/SKILL.md` },
+        catalogComplete: true,
+      }),
+    },
+  )
+  try {
+    toolResult(ctx, 'skill', { name: 'migrated-skill' })
+    let events = await settle(store)
+    assert.equal(
+      events.filter((record) => record.t === 'edit' && record.skill === 'migrated-skill').length,
+      0,
+      'first load after legacy static record must not emit false-positive edit',
+    )
+    body = 'body v2 changed'
+    toolResult(ctx, 'skill', { name: 'migrated-skill' })
+    events = await settle(store)
+    assert.equal(
+      events.filter((record) => record.t === 'edit' && record.skill === 'migrated-skill').length,
+      1,
+      'subsequent real contentHash change emits edit',
+    )
+  } finally {
+    await recorder.dispose()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
