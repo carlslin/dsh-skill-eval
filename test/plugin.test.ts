@@ -983,7 +983,6 @@ test('saved settings win over a profile snapshots object', async () => {
   })
 })
 
-<<<<<<< HEAD
 test('the report tool advertises the security view', () => {
   assert.ok(REPORT_PARAMETERS.properties.view.enum.includes('security'))
 })
@@ -1031,6 +1030,5 @@ test('slash commands support help, reset and trigger-draft', async () => {
     const draft = await cmd.handler({ rawInput: 'trigger-draft' })
     assert.equal(draft.kind, 'success')
     assert.match(draft.text, /"cases"/)
->>>>>>> 31fce25 (feat: accuracy fixes, model breakdown, auto edit detection, commands, compact snapshots and tail cache)
   })
 })

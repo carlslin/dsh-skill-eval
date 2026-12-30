@@ -371,7 +371,6 @@ test('aggregate keeps only the last five load error messages', () => {
   assert.equal(stats.loads - stats.loadOk, 10)
 })
 
-<<<<<<< HEAD
 test('a short advisory skill is not penalised for missing structure', () => {
   const profile = staticProfile(
     {
@@ -486,5 +485,4 @@ test('aggregate computes tokensPerCall alongside tokensPerLoad', () => {
   ])
   assert.equal(stats.tokensPerLoad, 3000)
   assert.equal(stats.tokensPerCall, 1000)
->>>>>>> 31fce25 (feat: accuracy fixes, model breakdown, auto edit detection, commands, compact snapshots and tail cache)
 })

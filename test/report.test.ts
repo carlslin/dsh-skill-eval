@@ -773,7 +773,6 @@ test('report steps include every step shown in the recent stepTurns window', asy
   }
 })
 
-<<<<<<< HEAD
 test('skipped static checks are not rendered as failures', () => {
   const markdown = renderSkillMarkdown(
     partial<Parameters<typeof renderSkillMarkdown>[0]>({
