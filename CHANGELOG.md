@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.29.1 — PDD Kit audit root-cause fixes (concurrency, stats & a11y)
+
+- **Atomic store reads & cross-process lock ownership.** `EventStore.readAll()`
+  now opens a single file descriptor, stats on that handle, reads incrementally
+  in a short-read loop, and advances `cache.size` by exact bytes read so
+  concurrent appends never duplicate records. `withFileLock()` now uses a
+  random owner token, PID liveness checks, an `.unref()` heartbeat, and a
+  short-lived `.steal` mutex so stale takeover and release never clobber a
+  live peer's lock. `writePrivateAtomic()` uses unique temp files, and
+  `settings.ts` wraps its read-modify-write inside `withFileLock()`.
+- **Single source of truth for weights, thresholds & statistics.** Exported
+  canonical `DEFAULT_WEIGHTS_PERCENT`, `normalizeWeights()` (without premature
+  3-decimal rounding), and `resolveThresholds()` from `score.ts` (re-exported by
+  `report.ts`) and unified `src/index.ts`, `scoreSkill()`, and `gradeOf()` on
+  them. Fixed `prune-candidate` to require `ci.high < pruneMaxScore` (removing
+  the `+5` grace), `gatedCalls()` to count only exposed (`toolCalls > 0`)
+  windows, `bootstrapCI()` to honour `options.level` quantiles,
+  `bootstrapRate()` to keep valid `false` elements, `bootstrapCallRate()` to
+  clamp rates to `[0, 1]`, `median()` overflow, negative/`Infinity` token
+  filtering, integer validation in `normalizeSettings()`, null preservation in
+  `buildSteps()`, and disabled-CI wording in `buildValidity()`.
+- **CommonMark fences & UI accessibility.** Replaced the naive code-fence
+  toggle in `security.ts` with a CommonMark fence-character/length tracker.
+  Added keyboard activation (`role="button"`, `tabIndex`, Enter/Space) to
+  clickable Runs rows, captured the settings dialog opener before `autoFocus`,
+  added a single-column `@media (max-width: 520px)` fallback for
+  `.sev-settings-row`, and included tool call counts in the session chart
+  `aria-label`.
+- Tests: **438 passing**.
+
 ## 1.29.0 — Swiss-grid UI/UX redesign & readability overhaul
 
 - **Content-first Swiss-grid layout.** Re-architected the board panel around a
