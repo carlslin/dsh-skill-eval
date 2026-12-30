@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.28.0 — board UX, accuracy fixes and workflow automation
+
+- **Accuracy & scoring consistency.** Trigger audit precision now counts wrong
+  positive skill predictions as false positives. `dead-load` noise gating shares
+  `hasProducedOutcome()` with `abandonRate`. Explicit message feedback now
+  suppresses `user-corrections` heuristic advice. `/skill-eval impact` honours
+  configured `minSamples` and surfaces overall score `editImpact`.
+- **Sidebar board & turn strip UX.** Board panel now shows top `loopPlans` next
+  steps, collapsible 2×2 charts, validity/edit-ledger details, expandable skill
+  details (failed static checks, extra advice, `editHistory`, `modelBreakdown`),
+  sorting, hide-provisional, model filter, `?sinceDays=` time range (all/7d/30d),
+  and clickable session rows in Runs. Primary **Copy for agent** now outputs
+  compact localized Markdown alongside secondary **Copy JSON** and **Export
+  CSV**. Turn-strip details include inline fixes and per-skill issue copy.
+  Settings form adds presets (Default / Fast iteration / Privacy first), Reset
+  defaults, unsaved indicator, live weight preview, and auto-refreshes the board
+  on save. Evidence chips and tooltips are fully localized in Chinese, and
+  unchanged step deltas hide stray `0` values.
+- **Workflow automation & performance.** Auto-detects unreviewed static skill
+  edits into the ledger (`verdict: "unreviewed"`), adds `stats.tokensPerCall`
+  and per-model breakdown, adds `/skill-eval help`, `/skill-eval reset <skill>`
+  (append-only reset marker), and `/skill-eval trigger-draft`. Per-turn JSON
+  snapshots are now compact (`compactTurnSnapshot`), and `EventStore.readAll()`
+  uses an inode+size incremental tail cache.
+- Tests: **415 passing** (including all v1.27.1 modality/security tests).
+
 ## 1.27.1 — web board security chip
 
 - **Consistent security visibility.** The standalone HTML dashboard now
