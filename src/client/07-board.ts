@@ -281,287 +281,326 @@ function BoardPanel() {
     h('style', { key: 'sev-panel-style' }, STYLES + '\n' + PANEL_STYLES.join('\n')),
     h(
       'div',
-      { className: 'sev-head', style: { borderBottom: 'none', padding: '0 0 6px' } },
+      { className: 'sev-panel-inner' },
       h(
         'div',
-        { className: 'sev-head-text' },
-        h('div', { className: 'sev-title' }, t.title),
+        { className: 'sev-head', style: { borderBottom: 'none', padding: '0' } },
         h(
           'div',
-          { className: 'sev-sub' },
-          skills.length +
-            ' ' +
-            t.detailSkills +
-            ' · ' +
-            actionable +
-            ' ' +
-            t.detailActionable +
-            (updated ? ' · ' + t.updated + ' ' + updated : ''),
-        ),
-        h(
-          'div',
-          { className: 'sev-tabs', role: 'tablist' },
-          (['skills', 'steps', 'runs', 'mcp', 'dev'] as ReportView[]).map((view) =>
-            h(
-              'button',
-              {
-                key: view,
-                type: 'button',
-                role: 'tab',
-                id: 'sev-board-tab-' + view,
-                'aria-controls': 'sev-board-view',
-                'aria-selected': state.view === view,
-                tabIndex: state.view === view ? 0 : -1,
-                className: 'sev-tab' + (state.view === view ? ' sev-tab--on' : ''),
-                onClick: () => setView(view),
-                onKeyDown: (event: import('react').KeyboardEvent) => {
-                  if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return
-                  event.preventDefault()
-                  const views: ReportView[] = ['skills', 'steps', 'runs', 'mcp', 'dev']
-                  const index = views.indexOf(view)
-                  const next = views[(index + (event.key === 'ArrowRight' ? 1 : views.length - 1)) % views.length]
-                  setView(next)
-                  const target =
-                    typeof document !== 'undefined' ? document.getElementById('sev-board-tab-' + next) : null
-                  if (target) target.focus()
-                },
-              },
-              t.tabs[view],
-            ),
-          ),
-        ),
-      ),
-      h(
-        'div',
-        { className: 'sev-head-actions' },
-        h(
-          'button',
-          {
-            type: 'button',
-            className: 'sev-btn',
-            title: t.rowConfigSummary,
-            onClick: () => setConfigOpen(true),
-          },
-          t.config,
-        ),
-        h('button', { type: 'button', className: 'sev-btn', onClick: load, disabled: state.loading }, t.refresh),
-        h(
-          'button',
-          { type: 'button', className: 'sev-btn', onClick: copy, disabled: !data },
-          h(
-            'span',
-            { role: 'status', 'aria-live': 'polite' },
-            copyState === 'copied' ? t.copied : copyState === 'failed' ? t.copyFailed : t.copy,
-          ),
-        ),
-        h(
-          'button',
-          { type: 'button', className: 'sev-btn sev-btn--ghost', onClick: copyJson, disabled: !data },
-          h(
-            'span',
-            { role: 'status', 'aria-live': 'polite' },
-            copyJsonState === 'copied' ? t.copied : copyJsonState === 'failed' ? t.copyFailed : t.copyJson,
-          ),
-        ),
-        h(
-          'button',
-          {
-            type: 'button',
-            className: 'sev-btn sev-btn--ghost',
-            onClick: () => exportCsvFromReport(data),
-            disabled: !data || skills.length === 0,
-          },
-          t.exportCsv,
-        ),
-      ),
-    ),
-    state.view !== 'steps'
-      ? h(
-          'div',
-          { className: 'sev-kpis' },
-          [
-            [t.kpiSkills, skills.length],
-            [t.kpiLoads, loads],
-            [t.kpiFixable, fixable],
-            [t.kpiAvg, average === null ? '—' : fmt(average)],
-          ].map(([label, value]) =>
-            h('div', { className: 'sev-kpi', key: label }, h('b', null, String(value)), h('span', null, label)),
-          ),
-        )
-      : null,
-    state.loading && !data ? h('div', { className: 'sev-empty' }, t.loading) : null,
-    state.view === 'skills' && data && (data.loopPlans || []).length > 0
-      ? h(NextStepsCard, {
-          plans: data.loopPlans || [],
-          t,
-          lang,
-          onFocus: (name) => store.set((current) => ({ ...current, query: name, onlyActionable: false })),
-        })
-      : null,
-    state.view === 'skills' && data
-      ? h(
-          Fragment,
-          null,
+          { className: 'sev-head-text' },
+          h('div', { className: 'sev-title' }, t.title),
           h(
             'div',
-            { className: 'sev-charts-head' },
-            h(
-              'button',
-              {
-                type: 'button',
-                className: 'sev-chip',
-                'aria-expanded': !chartsCollapsed,
-                onClick: () => store.set((current) => ({ ...current, chartsCollapsed: !current.chartsCollapsed })),
-              },
-              chartsCollapsed ? t.showCharts : t.hideCharts,
-            ),
+            { className: 'sev-sub' },
+            skills.length +
+              ' ' +
+              t.detailSkills +
+              ' · ' +
+              actionable +
+              ' ' +
+              t.detailActionable +
+              (updated ? ' · ' + t.updated + ' ' + updated : ''),
           ),
-          chartsCollapsed ? null : h(SkillsCharts, { data, skills, t }),
-        )
-      : null,
-    data && !data.scoring
-      ? h('div', { className: 'sev-stale' }, h('b', null, t.staleTitle), h('span', null, t.staleHint))
-      : null,
-    state.error ? h('div', { className: 'sev-error' }, t.failed + ': ' + state.error + ' — ' + DATA_URL) : null,
-    data && data.totals && data.totals.storeError
-      ? h('div', { className: 'sev-error' }, t.storeError + ': ' + data.totals.storeError)
-      : null,
-    state.view === 'skills' && rankingNote ? h('div', { className: 'sev-note' }, rankingNote) : null,
-    state.view === 'skills'
-      ? h(
+        ),
+        h(
           'div',
-          { className: 'sev-filterbar' },
-          h('input', {
-            type: 'search',
-            className: 'sev-search',
-            value: query,
-            placeholder: t.searchPlaceholder,
-            'aria-label': t.searchPlaceholder,
-            onChange: (event) => {
-              const value = event.target.value
-              store.set((current) => ({ ...current, query: value }))
-            },
-          }),
+          { className: 'sev-head-actions' },
           h(
-            'select',
+            'button',
             {
-              className: 'sev-select',
-              'aria-label': t.sortLabel,
-              value: sortBy,
-              onChange: (event: import('react').ChangeEvent<HTMLSelectElement>) => {
-                const value = event.target.value as SortBy
-                store.set((current) => ({ ...current, sortBy: value }))
-              },
+              type: 'button',
+              className: 'sev-btn',
+              title: t.rowConfigSummary,
+              onClick: () => setConfigOpen(true),
             },
-            (['default', 'score-asc', 'score-desc', 'loads-desc', 'recent', 'tokens-desc'] as SortBy[]).map((key) =>
-              h('option', { key, value: key }, t.sortOptions[key]),
-            ),
+            h(SlidersIcon, { size: 13 }),
+            t.config,
           ),
-          allModels.length >= 2
-            ? h(
-                'select',
-                {
-                  className: 'sev-select',
-                  'aria-label': t.modelAll,
-                  value: modelFilter,
-                  onChange: (event: import('react').ChangeEvent<HTMLSelectElement>) => {
-                    const value = event.target.value
-                    store.set((current) => ({ ...current, modelFilter: value }))
-                  },
-                },
-                h('option', { value: '' }, t.modelAll),
-                allModels.map((model) => h('option', { key: model, value: model }, model)),
-              )
-            : null,
-          (['all', '7d', '30d'] as TimeRange[]).map((range) =>
+          h(
+            'button',
+            { type: 'button', className: 'sev-btn', onClick: load, disabled: state.loading },
+            h(RefreshIcon, { size: 13 }),
+            t.refresh,
+          ),
+          h(
+            'button',
+            { type: 'button', className: 'sev-btn sev-btn--primary', onClick: copy, disabled: !data },
+            h(CopyIcon, { size: 13 }),
             h(
-              'button',
-              {
-                key: range,
-                type: 'button',
-                className: 'sev-chip' + (timeRange === range ? ' sev-chip--on' : ''),
-                'aria-pressed': timeRange === range,
-                onClick: () => setRange(range),
-              },
-              t.timeRanges[range],
+              'span',
+              { role: 'status', 'aria-live': 'polite' },
+              copyState === 'copied' ? t.copied : copyState === 'failed' ? t.copyFailed : t.copy,
+            ),
+          ),
+          h('span', { className: 'sev-actions-sep', 'aria-hidden': 'true' }),
+          h(
+            'button',
+            { type: 'button', className: 'sev-btn sev-btn--ghost', onClick: copyJson, disabled: !data },
+            h(
+              'span',
+              { role: 'status', 'aria-live': 'polite' },
+              copyJsonState === 'copied' ? t.copied : copyJsonState === 'failed' ? t.copyFailed : t.copyJson,
             ),
           ),
           h(
             'button',
             {
               type: 'button',
-              className: 'sev-chip' + (hideProvisional ? ' sev-chip--on' : ''),
-              'aria-pressed': hideProvisional,
-              onClick: () => store.set((current) => ({ ...current, hideProvisional: !current.hideProvisional })),
+              className: 'sev-btn sev-btn--ghost',
+              onClick: () => exportCsvFromReport(data),
+              disabled: !data || skills.length === 0,
             },
-            t.hideProvisional,
+            h(DownloadIcon, { size: 13 }),
+            t.exportCsv,
           ),
+        ),
+      ),
+      h(
+        'div',
+        { className: 'sev-tabs', role: 'tablist' },
+        (['skills', 'steps', 'runs', 'mcp', 'dev'] as ReportView[]).map((view) =>
           h(
             'button',
             {
+              key: view,
               type: 'button',
-              className: 'sev-chip' + (onlyActionable ? ' sev-chip--on' : ''),
-              'aria-pressed': onlyActionable,
-              onClick: () => store.set((current) => ({ ...current, onlyActionable: !current.onlyActionable })),
+              role: 'tab',
+              id: 'sev-board-tab-' + view,
+              'aria-controls': 'sev-board-view',
+              'aria-selected': state.view === view,
+              tabIndex: state.view === view ? 0 : -1,
+              className: 'sev-tab' + (state.view === view ? ' sev-tab--on' : ''),
+              onClick: () => setView(view),
+              onKeyDown: (event: import('react').KeyboardEvent) => {
+                if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return
+                event.preventDefault()
+                const views: ReportView[] = ['skills', 'steps', 'runs', 'mcp', 'dev']
+                const index = views.indexOf(view)
+                const next = views[(index + (event.key === 'ArrowRight' ? 1 : views.length - 1)) % views.length]
+                setView(next)
+                const target = typeof document !== 'undefined' ? document.getElementById('sev-board-tab-' + next) : null
+                if (target) target.focus()
+              },
             },
-            t.onlyActionable + ' (' + fixable + ')',
+            t.tabs[view],
           ),
-        )
-      : null,
-    h(
-      'div',
-      { role: 'tabpanel', id: 'sev-board-view', 'aria-labelledby': 'sev-board-tab-' + state.view },
-      state.view === 'skills'
+        ),
+      ),
+      state.view !== 'steps'
+        ? h(
+            'div',
+            { className: 'sev-kpis' },
+            [
+              { label: t.kpiSkills, value: String(skills.length), color: undefined },
+              { label: t.kpiLoads, value: String(loads), color: undefined },
+              {
+                label: t.kpiFixable,
+                value: String(fixable),
+                color: fixable > 0 ? 'var(--dsw-alias-state-warn-primary, #d97706)' : undefined,
+              },
+              {
+                label: t.kpiAvg,
+                value: average === null ? '—' : fmt(average),
+                color: average === null ? undefined : scoreColor(average),
+              },
+            ].map((item) =>
+              h(
+                'div',
+                { className: 'sev-kpi', key: item.label },
+                h('span', null, item.label),
+                h('b', { style: item.color ? { color: item.color } : undefined }, item.value),
+              ),
+            ),
+          )
+        : null,
+      state.loading && !data ? h(BoardSkeleton, { label: t.loading }) : null,
+      state.view === 'skills' && data && (data.loopPlans || []).length > 0
+        ? h(NextStepsCard, {
+            plans: data.loopPlans || [],
+            t,
+            lang,
+            onFocus: (name) => store.set((current) => ({ ...current, query: name, onlyActionable: false })),
+          })
+        : null,
+      state.view === 'skills' && data
         ? h(
             Fragment,
             null,
-            !state.loading && !state.error && skills.length === 0
-              ? h('div', { className: 'sev-empty' }, t.empty)
-              : visibleSkills.length === 0
-                ? h('div', { className: 'sev-empty' }, t.noMatch)
-                : visibleSkills.map((skill) =>
-                    h(SkillCard, {
-                      key: skill.skill,
-                      skill,
-                      t,
-                      lang,
-                      onTrace: (name) =>
-                        store.set((current) => ({
-                          ...current,
-                          view: 'steps',
-                          stepFilter: name,
-                          stepSessionFilter: '',
-                        })),
-                    }),
-                  ),
-            h(ValidityDetails, { data, t, lang }),
+            h(
+              'div',
+              { className: 'sev-charts-head' },
+              h('span', { className: 'sev-section-label' }, t.chartsSection),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'sev-chip',
+                  'aria-expanded': !chartsCollapsed,
+                  onClick: () => store.set((current) => ({ ...current, chartsCollapsed: !current.chartsCollapsed })),
+                },
+                chartsCollapsed ? t.showCharts : t.hideCharts,
+              ),
+            ),
+            chartsCollapsed ? null : h(SkillsCharts, { data, skills, t }),
           )
-        : state.view === 'steps'
-          ? h(StepsView, {
-              data,
-              t,
-              filter: state.stepFilter || '',
-              onlyIssues: state.stepOnlyIssues === true,
-              sessionFilter: state.stepSessionFilter || '',
-              onFilter: (name) => store.set((current) => ({ ...current, stepFilter: name })),
-              onToggleIssues: () => store.set((current) => ({ ...current, stepOnlyIssues: !current.stepOnlyIssues })),
-              onClearSession: () => store.set((current) => ({ ...current, stepSessionFilter: '' })),
-            })
-          : state.view === 'runs'
-            ? h(RunsView, {
+        : null,
+      data && !data.scoring
+        ? h('div', { className: 'sev-stale' }, h('b', null, t.staleTitle), h('span', null, t.staleHint))
+        : null,
+      state.error ? h('div', { className: 'sev-error' }, t.failed + ': ' + state.error + ' — ' + DATA_URL) : null,
+      data && data.totals && data.totals.storeError
+        ? h('div', { className: 'sev-error' }, t.storeError + ': ' + data.totals.storeError)
+        : null,
+      state.view === 'skills' && rankingNote ? h('div', { className: 'sev-note' }, rankingNote) : null,
+      state.view === 'skills'
+        ? h(
+            'div',
+            { className: 'sev-filterbar' },
+            h(
+              'div',
+              { className: 'sev-search-wrap' },
+              h(SearchIcon, { size: 14 }),
+              h('input', {
+                type: 'search',
+                className: 'sev-search',
+                value: query,
+                placeholder: t.searchPlaceholder,
+                'aria-label': t.searchPlaceholder,
+                onChange: (event) => {
+                  const value = event.target.value
+                  store.set((current) => ({ ...current, query: value }))
+                },
+              }),
+            ),
+            h(
+              'select',
+              {
+                className: 'sev-select',
+                'aria-label': t.sortLabel,
+                value: sortBy,
+                onChange: (event: import('react').ChangeEvent<HTMLSelectElement>) => {
+                  const value = event.target.value as SortBy
+                  store.set((current) => ({ ...current, sortBy: value }))
+                },
+              },
+              (['default', 'score-asc', 'score-desc', 'loads-desc', 'recent', 'tokens-desc'] as SortBy[]).map((key) =>
+                h('option', { key, value: key }, t.sortOptions[key]),
+              ),
+            ),
+            allModels.length >= 2
+              ? h(
+                  'select',
+                  {
+                    className: 'sev-select',
+                    'aria-label': t.modelAll,
+                    value: modelFilter,
+                    onChange: (event: import('react').ChangeEvent<HTMLSelectElement>) => {
+                      const value = event.target.value
+                      store.set((current) => ({ ...current, modelFilter: value }))
+                    },
+                  },
+                  h('option', { value: '' }, t.modelAll),
+                  allModels.map((model) => h('option', { key: model, value: model }, model)),
+                )
+              : null,
+            h(
+              'div',
+              { className: 'sev-seg-group' },
+              (['all', '7d', '30d'] as TimeRange[]).map((range) =>
+                h(
+                  'button',
+                  {
+                    key: range,
+                    type: 'button',
+                    className: 'sev-chip' + (timeRange === range ? ' sev-chip--on' : ''),
+                    'aria-pressed': timeRange === range,
+                    onClick: () => setRange(range),
+                  },
+                  t.timeRanges[range],
+                ),
+              ),
+            ),
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'sev-chip' + (hideProvisional ? ' sev-chip--on' : ''),
+                'aria-pressed': hideProvisional,
+                onClick: () => store.set((current) => ({ ...current, hideProvisional: !current.hideProvisional })),
+              },
+              t.hideProvisional,
+            ),
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'sev-chip' + (onlyActionable ? ' sev-chip--on' : ''),
+                'aria-pressed': onlyActionable,
+                onClick: () => store.set((current) => ({ ...current, onlyActionable: !current.onlyActionable })),
+              },
+              t.onlyActionable + ' (' + fixable + ')',
+            ),
+          )
+        : null,
+      h(
+        'div',
+        { role: 'tabpanel', id: 'sev-board-view', 'aria-labelledby': 'sev-board-tab-' + state.view },
+        state.view === 'skills'
+          ? h(
+              Fragment,
+              null,
+              !state.loading && !state.error && skills.length === 0
+                ? h('div', { className: 'sev-empty' }, t.empty)
+                : visibleSkills.length === 0
+                  ? h('div', { className: 'sev-empty' }, t.noMatch)
+                  : h(
+                      'div',
+                      { className: 'sev-card-list' },
+                      visibleSkills.map((skill) =>
+                        h(SkillCard, {
+                          key: skill.skill,
+                          skill,
+                          t,
+                          lang,
+                          onTrace: (name) =>
+                            store.set((current) => ({
+                              ...current,
+                              view: 'steps',
+                              stepFilter: name,
+                              stepSessionFilter: '',
+                            })),
+                        }),
+                      ),
+                    ),
+              h(ValidityDetails, { data, t, lang }),
+            )
+          : state.view === 'steps'
+            ? h(StepsView, {
                 data,
                 t,
-                onSelectSession: (sessionId) =>
-                  store.set((current) => ({
-                    ...current,
-                    view: 'steps',
-                    stepFilter: '',
-                    stepSessionFilter: sessionId,
-                  })),
+                filter: state.stepFilter || '',
+                onlyIssues: state.stepOnlyIssues === true,
+                sessionFilter: state.stepSessionFilter || '',
+                onFilter: (name) => store.set((current) => ({ ...current, stepFilter: name })),
+                onToggleIssues: () => store.set((current) => ({ ...current, stepOnlyIssues: !current.stepOnlyIssues })),
+                onClearSession: () => store.set((current) => ({ ...current, stepSessionFilter: '' })),
               })
-            : state.view === 'mcp'
-              ? h(McpView, { data, t, lang })
-              : h(DevView, { data, t }),
+            : state.view === 'runs'
+              ? h(RunsView, {
+                  data,
+                  t,
+                  onSelectSession: (sessionId) =>
+                    store.set((current) => ({
+                      ...current,
+                      view: 'steps',
+                      stepFilter: '',
+                      stepSessionFilter: sessionId,
+                    })),
+                })
+              : state.view === 'mcp'
+                ? h(McpView, { data, t, lang })
+                : h(DevView, { data, t }),
+      ),
     ),
     configOpen
       ? h(
@@ -604,11 +643,11 @@ function BoardPanel() {
                     title: t.close,
                     autoFocus: true,
                   },
-                  '✕',
+                  h(CloseIcon, { size: 14 }),
                 ),
               ),
             ),
-            h('div', { className: 'sev-body' }, h(SettingsForm, { webOpen: false })),
+            h('div', { className: 'sev-body' }, h(SettingsForm, { webOpen: false, inDialog: true })),
           ),
         )
       : null,
@@ -616,17 +655,28 @@ function BoardPanel() {
 }
 
 const PANEL_STYLES = [
-  '.sev-panel{height:100%;overflow:auto;box-sizing:border-box;padding:22px 26px 32px;display:flex;flex-direction:column;gap:14px;color:var(--dsw-alias-label-primary, #18181b);font-size:13px;line-height:1.5;background:var(--dsw-alias-bg-layer-1, transparent)}',
-  '.sev-panel .sev-head{display:flex;align-items:flex-start;gap:12px}',
-  '.sev-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px}',
-  '.sev-kpi{display:flex;flex-direction:column;gap:2px;padding:10px 12px;border:1px solid var(--dsw-alias-border-l1, #e4e4e7);border-radius:10px;background:var(--dsw-alias-bg-layer-2, #f4f4f5)}',
-  '.sev-kpi b{font-size:18px;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-primary, #18181b)}',
-  '.sev-kpi span{font-size:11px;color:var(--dsw-alias-label-secondary, #71717a)}',
-  '.sev-filterbar{display:flex;align-items:center;flex-wrap:wrap;gap:8px}',
-  '.sev-search{flex:1;min-width:0;padding:6px 10px;border:1px solid var(--dsw-alias-border-l1, #e4e4e7);border-radius:8px;background:var(--dsw-alias-bg-layer-1, #fff);color:inherit;font:inherit}',
+  '.sev-panel{height:100%;overflow:auto;box-sizing:border-box;padding:20px 24px 32px;color:var(--dsw-alias-label-primary, #18181b);font-size:13px;line-height:1.5;background:var(--dsw-alias-bg-layer-2, #fafafa)}',
+  '.sev-panel-inner{width:100%;max-width:1080px;min-width:0;margin:0 auto;display:flex;flex-direction:column;gap:12px}',
+  '.sev-panel .sev-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}',
+  '.sev-panel .sev-tabs{margin-top:0}',
+  '.sev-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border:1px solid var(--dsw-alias-border-l1, #e4e4e7);border-radius:10px;background:var(--dsw-alias-bg-layer-1, #ffffff);overflow:hidden}',
+  '.sev-kpi{display:flex;flex-direction:column;gap:4px;padding:12px 16px;border-right:1px solid var(--dsw-alias-border-l1, #e4e4e7);min-width:0}',
+  '.sev-kpi:last-child{border-right:none}',
+  '.sev-kpi span{font-size:11.5px;font-weight:500;color:var(--dsw-alias-label-secondary, #52525b);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+  '.sev-kpi b{font-size:20px;font-weight:700;line-height:1.2;letter-spacing:-0.025em;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-primary, #18181b)}',
+  '.sev-filterbar{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:4px 0 0}',
+  '.sev-search-wrap{position:relative;flex:1;min-width:180px;display:flex;align-items:center}',
+  '.sev-search-wrap svg{position:absolute;left:10px;color:var(--dsw-alias-label-secondary, #52525b);pointer-events:none}',
+  '.sev-search{width:100%;height:30px;padding:0 10px 0 30px;border:1px solid var(--dsw-alias-border-l1, #e4e4e7);border-radius:6px;background:var(--dsw-alias-bg-layer-1, #ffffff);color:inherit;font:inherit;font-size:12px;box-sizing:border-box}',
   '.sev-search:focus-visible{outline:2px solid var(--dsw-alias-brand-primary, #4d6bfe);outline-offset:1px}',
-  '.sev-chip{padding:6px 10px;border:1px solid var(--dsw-alias-border-l1, #e4e4e7);border-radius:999px;background:transparent;color:var(--dsw-alias-label-secondary, #71717a);font:inherit;cursor:pointer;white-space:nowrap}',
-  '.sev-chip--on{border-color:var(--dsw-alias-brand-primary, #4d6bfe);color:var(--dsw-alias-brand-primary, #4d6bfe);background:var(--dsw-alias-bg-layer-2, #f4f4f5);font-weight:600}',
+  '.sev-seg-group{display:inline-flex;align-items:center;padding:2px;border-radius:6px;background:var(--dsw-alias-bg-layer-1, #ffffff);border:1px solid var(--dsw-alias-border-l1, #e4e4e7);gap:2px}',
+  '.sev-filterbar .sev-chip,.sev-charts-head .sev-chip,.sev-step-filters .sev-chip,.sev-presets .sev-chip{height:30px;padding:0 10px;border:1px solid var(--dsw-alias-border-l1, #e4e4e7);border-radius:6px;background:var(--dsw-alias-bg-layer-1, #ffffff);color:var(--dsw-alias-label-secondary, #52525b);font:inherit;font-size:12px;font-weight:500;cursor:pointer;white-space:nowrap;transition:background .12s,border-color .12s,color .12s}',
+  '.sev-charts-head .sev-chip{height:26px;font-size:11.5px;background:transparent}',
+  '.sev-filterbar .sev-chip:hover,.sev-charts-head .sev-chip:hover,.sev-step-filters .sev-chip:hover,.sev-presets .sev-chip:hover{color:var(--dsw-alias-label-primary, #18181b);border-color:var(--dsw-alias-border-l2, #d4d4d8)}',
+  '.sev-seg-group .sev-chip{border-color:transparent;border-radius:4px;height:24px;padding:0 8px;background:transparent}',
+  '.sev-filterbar .sev-chip--on,.sev-charts-head .sev-chip--on,.sev-step-filters .sev-chip--on,.sev-presets .sev-chip--on{border-color:var(--dsw-alias-brand-primary, #4d6bfe);color:var(--dsw-alias-brand-primary, #4d6bfe);background:color-mix(in srgb, var(--dsw-alias-brand-primary, #4d6bfe) 9%, transparent);font-weight:600}',
+  '.sev-seg-group .sev-chip--on{border-color:transparent;color:var(--dsw-alias-label-primary, #18181b);background:var(--dsw-alias-bg-layer-2, #f4f4f5);font-weight:600}',
+  '@media(max-width:640px){.sev-panel{padding:16px 12px 24px}.sev-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.sev-kpi:nth-child(2){border-right:none}.sev-kpi:nth-child(1),.sev-kpi:nth-child(2){border-bottom:1px solid var(--dsw-alias-border-l1, #e4e4e7)}}',
 ]
 
 function FooterAction(props: { wide?: boolean }) {
@@ -652,20 +702,33 @@ function DimensionBar(props: { label: string; value: number | null | undefined }
   return h(
     'div',
     { className: 'sev-dim' },
-    h('span', { className: 'sev-dim-label' }, props.label),
+    h(
+      'div',
+      { className: 'sev-dim-head' },
+      h('span', { className: 'sev-dim-label' }, props.label),
+      h('b', null, fmt(value)),
+    ),
     h('span', { className: 'sev-dim-track' }, h('i', { style: { width: width + '%', background: scoreColor(value) } })),
-    h('b', null, fmt(value)),
   )
 }
 
-function evidenceChips(skill: SkillData, t: Texts): Array<{ key: string; label: string; title?: string }> {
+function evidenceChips(
+  skill: SkillData,
+  t: Texts,
+): Array<{ key: string; label: string; title?: string; tone?: 'good' | 'warn' | 'danger' }> {
   const stats: NonNullable<SkillData['stats']> = skill.stats || {}
-  const chips: Array<{ key: string; label: string; title?: string }> = []
+  const chips: Array<{ key: string; label: string; title?: string; tone?: 'good' | 'warn' | 'danger' }> = []
   if ((stats.feedbackTotal || 0) > 0) {
     chips.push({
       key: 'feedback',
       label: t.feedback + ' +' + (stats.feedback?.positive || 0) + '/-' + (stats.feedback?.negative || 0),
       title: t.evidenceTips.feedback,
+      tone:
+        (stats.feedback?.negative || 0) > (stats.feedback?.positive || 0)
+          ? 'warn'
+          : (stats.feedback?.positive || 0) > 0
+            ? 'good'
+            : undefined,
     })
   }
   const o = stats.outcomes
@@ -680,6 +743,7 @@ function evidenceChips(skill: SkillData, t: Texts): Array<{ key: string; label: 
       key: 'outcomes',
       label: t.outcomes + ' ' + produced,
       title: t.evidenceTips.outcomes,
+      tone: 'good',
     })
   }
   if ((stats.approvals?.asked || 0) > 0 || (stats.approvals?.rejected || 0) > 0) {
@@ -687,6 +751,7 @@ function evidenceChips(skill: SkillData, t: Texts): Array<{ key: string; label: 
       key: 'approvals',
       label: t.approvals + ' ' + (stats.approvals?.rejected || 0) + '/' + (stats.approvals?.decided || 0),
       title: t.evidenceTips.approvals,
+      tone: (stats.approvals?.rejected || 0) > 0 ? 'warn' : undefined,
     })
   }
   if ((stats.compactions || 0) > 0) {
@@ -694,6 +759,7 @@ function evidenceChips(skill: SkillData, t: Texts): Array<{ key: string; label: 
       key: 'compactions',
       label: t.compactions + ' ' + stats.compactions,
       title: t.evidenceTips.compactions,
+      tone: 'warn',
     })
   }
   const modelKeys = Object.keys(stats.models || {})
@@ -705,6 +771,7 @@ function evidenceChips(skill: SkillData, t: Texts): Array<{ key: string; label: 
       key: 'security',
       label: t.security + ' ' + ((security.critical ?? 0) + (security.warning ?? 0)),
       title: t.evidenceTips.security,
+      tone: 'danger',
     })
   }
   const impact = skill.editImpact
@@ -723,9 +790,22 @@ function evidenceChips(skill: SkillData, t: Texts): Array<{ key: string; label: 
       label:
         t.editImpact + ' ' + fmt(impact.before?.score) + '→' + fmt(impact.after?.score) + ' (' + delta + ')' + verdict,
       title: impact.hypothesis || impact.dimension || t.evidenceTips.edit,
+      tone: impact.significant
+        ? impact.direction === 'improved'
+          ? 'good'
+          : impact.direction === 'regressed'
+            ? 'danger'
+            : undefined
+        : undefined,
     })
   }
   return chips
+}
+
+function severityBadgeLabel(severity: unknown, t: Texts): string {
+  if (severity === 'critical') return t.severityLabels.critical
+  if (severity === 'warning') return t.severityLabels.warning
+  return t.severityLabels.info
 }
 
 const SkillCard = memo(function SkillCard(props: {
@@ -741,37 +821,70 @@ const SkillCard = memo(function SkillCard(props: {
   const dims: NonNullable<typeof score.dimensions> = score.dimensions || {}
   const stats: NonNullable<SkillData['stats']> = skill.stats || {}
   const advice = (skill.topAdvice && skill.topAdvice.length ? skill.topAdvice : skill.advice || []).slice(0, 3)
+  const statItems: Array<{ key: string; label: string; value: string; tone?: 'warn' | 'danger' }> = [
+    { key: 'loads', label: t.loads, value: String(stats.loads || 0) },
+    { key: 'closed', label: t.closed, value: String(stats.closed || 0) },
+    {
+      key: 'corr',
+      label: t.corr,
+      value: pct(stats.correctionRate),
+      tone: (stats.correctionRate || 0) > 0.25 ? 'danger' : (stats.correctionRate || 0) > 0 ? 'warn' : undefined,
+    },
+    {
+      key: 'err',
+      label: t.err,
+      value: pct(stats.errRate),
+      tone: (stats.errRate || 0) > 0.25 ? 'danger' : (stats.errRate || 0) > 0 ? 'warn' : undefined,
+    },
+    { key: 'lat', label: t.latency, value: fmt(stats.p50LoadMs, 0) + 'ms' },
+  ]
+  if (typeof stats.tokensPerLoad === 'number') {
+    statItems.push({ key: 'tok', label: t.tokPerLoad, value: '≈' + stats.tokensPerLoad.toLocaleString() })
+  }
   return h(
     'article',
     { className: 'sev-card' },
     h(
       'div',
       { className: 'sev-card-head' },
-      h('div', { className: 'sev-name' }, skill.skill),
-      h(TrendSparkline, { trend: skill.trend, t }),
-      h('div', { className: 'sev-grade', style: { color: scoreColor(score.total) } }, score.grade || '?'),
-      h('div', { className: 'sev-total', style: { color: scoreColor(score.total) } }, fmt(score.total)),
-      h(CopySkillIssuesButton, { skill, t, lang }),
       h(
-        'button',
-        {
-          type: 'button',
-          className: 'sev-trace',
-          title: t.stepTrace,
-          'aria-label': t.stepTrace + ': ' + skill.skill,
-          onClick: () => props.onTrace && props.onTrace(String(skill.skill)),
-        },
-        t.stepTrace,
+        'div',
+        { className: 'sev-card-title-group' },
+        h('div', { className: 'sev-name' }, skill.skill),
+        score.provisional ? h('span', { className: 'sev-provisional' }, t.provisional) : null,
+        score.ci
+          ? h(
+              'span',
+              { className: 'sev-ci' },
+              '95% CI ' + fmt(score.ci.low) + ' – ' + fmt(score.ci.high) + ' · n=' + (score.samples || 0),
+            )
+          : null,
+      ),
+      h(
+        'div',
+        { className: 'sev-card-right' },
+        h(TrendSparkline, { trend: skill.trend, t }),
+        h(
+          'div',
+          { className: 'sev-score-pill' },
+          h('div', { className: 'sev-grade', style: { color: scoreColor(score.total) } }, score.grade || '?'),
+          h('div', { className: 'sev-total', style: { color: scoreColor(score.total) } }, fmt(score.total)),
+        ),
+        h(CopySkillIssuesButton, { skill, t, lang }),
+        h(
+          'button',
+          {
+            type: 'button',
+            className: 'sev-trace',
+            title: t.stepTrace,
+            'aria-label': t.stepTrace + ': ' + skill.skill,
+            onClick: () => props.onTrace && props.onTrace(String(skill.skill)),
+          },
+          h(TraceIcon, { size: 12 }),
+          t.stepTrace,
+        ),
       ),
     ),
-    score.provisional ? h('div', { className: 'sev-provisional' }, t.provisional) : null,
-    score.ci
-      ? h(
-          'div',
-          { className: 'sev-ci' },
-          '95% CI ' + fmt(score.ci.low) + ' – ' + fmt(score.ci.high) + ' · n=' + (score.samples || 0),
-        )
-      : null,
     h(
       'div',
       { className: 'sev-dims' },
@@ -783,29 +896,14 @@ const SkillCard = memo(function SkillCard(props: {
     h(
       'div',
       { className: 'sev-meta' },
-      (stats.loads || 0) +
-        ' ' +
-        t.loads +
-        ' · ' +
-        (stats.closed || 0) +
-        ' ' +
-        t.closed +
-        ' · ' +
-        t.corr +
-        ' ' +
-        pct(stats.correctionRate) +
-        ' · ' +
-        t.err +
-        ' ' +
-        pct(stats.errRate) +
-        ' · ' +
-        t.latency +
-        ' ' +
-        fmt(stats.p50LoadMs, 0) +
-        'ms' +
-        (typeof stats.tokensPerLoad === 'number'
-          ? ' · ≈' + stats.tokensPerLoad.toLocaleString() + ' ' + t.tokPerLoad
-          : ''),
+      statItems.map((item) =>
+        h(
+          'span',
+          { key: item.key, className: 'sev-stat' + (item.tone ? ' sev-stat--' + item.tone : '') },
+          h('b', null, item.value),
+          ' ' + item.label,
+        ),
+      ),
     ),
     (() => {
       const chips = evidenceChips(skill, t)
@@ -813,7 +911,17 @@ const SkillCard = memo(function SkillCard(props: {
         ? h(
             'div',
             { className: 'sev-evidence' },
-            chips.map((chip) => h('span', { key: chip.key, className: 'sev-chip', title: chip.title }, chip.label)),
+            chips.map((chip) =>
+              h(
+                'span',
+                {
+                  key: chip.key,
+                  className: 'sev-chip' + (chip.tone ? ' sev-chip--' + chip.tone : ''),
+                  title: chip.title,
+                },
+                chip.label,
+              ),
+            ),
           )
         : null
     })(),
@@ -823,17 +931,19 @@ const SkillCard = memo(function SkillCard(props: {
           { className: 'sev-advice' },
           advice.map((raw, index) => {
             const item = adviceView(raw, lang)
+            const sev = item.severity === 'critical' ? 'critical' : item.severity === 'warning' ? 'warning' : 'info'
             return h(
               'li',
-              { key: item.id || String(index), style: { borderLeftColor: severityColor(item.severity) } },
+              { key: item.id || String(index), style: { borderLeftColor: severityColor(sev) } },
               h(
-                'b',
-                null,
-                (item.severity === 'critical' ? '🛑 ' : item.severity === 'warning' ? '⚠️ ' : 'ℹ️ ') + item.title,
+                'div',
+                { className: 'sev-advice-top' },
+                h('span', { className: 'sev-sev-badge sev-sev-badge--' + sev }, severityBadgeLabel(sev, t)),
+                h('b', null, item.title),
+                h(CopyIssueButton, { item, target: t.issueSkill + ' `' + skill.skill + '`', t }),
               ),
               h('span', null, item.evidence),
               h('em', null, '↳ ' + item.fix),
-              h(CopyIssueButton, { item, target: t.issueSkill + ' `' + skill.skill + '`', t }),
             )
           }),
         )
@@ -969,33 +1079,43 @@ function RunsView(props: { data: ReportData | null; t: Texts; onSelectSession?: 
   const t = props.t
   const runs = (props.data && Array.isArray(props.data.runs) ? props.data.runs : []).slice(0, 12)
   return h(
-    Fragment,
-    null,
+    'div',
+    { className: 'sev-card-list' },
     h(SessionActivityChart, { runs, t, solo: true }),
-    h(DataTable, {
-      head: t.runsHead,
-      empty: t.emptyRuns,
-      onRowClick: props.onSelectSession
-        ? (index) => {
-            const sessionId = runs[index]?.sessionId
-            if (sessionId && props.onSelectSession) props.onSelectSession(String(sessionId))
-          }
-        : undefined,
-      rows: runs.map((run) => [
-        String(run.sessionId || '').slice(-8),
-        h(
-          'b',
-          { style: { color: scoreColor(run.score && run.score.total) } },
-          fmt(run.score && run.score.total) +
-            ' ' +
-            ((run.score && run.score.grade) || '') +
-            (run.score && run.score.ci ? '  [' + fmt(run.score.ci.low) + '–' + fmt(run.score.ci.high) + ']' : ''),
-        ),
-        String(run.loads || 0),
-        String(run.toolCalls || 0),
-        String(run.errors || 0),
-      ]),
-    }),
+    h(
+      'div',
+      { className: 'sev-card' },
+      h(
+        'header',
+        { className: 'sev-card-head', style: { marginBottom: '10px' } },
+        h('b', null, t.tabs.runs),
+        h('span', null, runs.length + ' ' + t.chartSessionsUnit),
+      ),
+      h(DataTable, {
+        head: t.runsHead,
+        empty: t.emptyRuns,
+        onRowClick: props.onSelectSession
+          ? (index) => {
+              const sessionId = runs[index]?.sessionId
+              if (sessionId && props.onSelectSession) props.onSelectSession(String(sessionId))
+            }
+          : undefined,
+        rows: runs.map((run) => [
+          String(run.sessionId || '').slice(-8),
+          h(
+            'b',
+            { style: { color: scoreColor(run.score && run.score.total) } },
+            fmt(run.score && run.score.total) +
+              ' ' +
+              ((run.score && run.score.grade) || '') +
+              (run.score && run.score.ci ? '  [' + fmt(run.score.ci.low) + '–' + fmt(run.score.ci.high) + ']' : ''),
+          ),
+          String(run.loads || 0),
+          String(run.toolCalls || 0),
+          String(run.errors || 0),
+        ]),
+      }),
+    ),
   )
 }
 
@@ -1028,10 +1148,8 @@ function McpView(props: { data: ReportData | null; t: Texts; lang?: string }) {
       ? '—'
       : fmtMs(row.p50Ms) + ' / ' + (row.p95Ms === null || row.p95Ms === undefined ? '—' : fmtMs(row.p95Ms))
   return h(
-    Fragment,
-    null,
-    // No `solo` here: the chart card must line up with the table card below it,
-    // and `.sev-chart--solo` caps the width at 560px.
+    'div',
+    { className: 'sev-card-list' },
     h(McpLatencyChart, {
       servers,
       t,
@@ -1042,7 +1160,7 @@ function McpView(props: { data: ReportData | null; t: Texts; lang?: string }) {
       { className: 'sev-card' },
       h(
         'header',
-        { className: 'sev-card-head' },
+        { className: 'sev-card-head', style: { marginBottom: '10px' } },
         h('b', null, t.mcpHead[0]),
         h('span', null, servers.length + ' · ' + calls + ' ' + t.chartCalls + ' · ' + errors + ' ' + t.chartErrors),
       ),
@@ -1068,26 +1186,32 @@ function McpView(props: { data: ReportData | null; t: Texts; lang?: string }) {
       ? h(
           'div',
           { className: 'sev-card' },
-          h('header', { className: 'sev-card-head' }, h('b', null, t.mcpFix)),
+          h('header', { className: 'sev-card-head', style: { marginBottom: '8px' } }, h('b', null, t.mcpFix)),
           h(
             'div',
             { className: 'sev-advice-list' },
             advice.map((raw, index) => {
               const item = adviceView(raw, lang)
+              const sev = item.severity === 'critical' ? 'critical' : item.severity === 'warning' ? 'warning' : 'info'
               return h(
                 'div',
-                { className: 'sev-advice-row', key: item.id + '-' + index },
+                {
+                  className: 'sev-advice-row',
+                  key: item.id + '-' + index,
+                  style: { borderLeftColor: severityColor(sev) },
+                },
                 h(
-                  'b',
-                  { style: { color: severityColor(item.severity) } },
-                  (item.severity === 'critical' ? '🛑 ' : item.severity === 'warning' ? '⚠️ ' : 'ℹ️ ') + item.title,
+                  'div',
+                  { className: 'sev-advice-top' },
+                  h('span', { className: 'sev-sev-badge sev-sev-badge--' + sev }, severityBadgeLabel(sev, t)),
+                  h('b', null, item.title),
+                  h(CopyIssueButton, {
+                    item,
+                    target: 'MCP `' + (item.tool ? item.server + '/' + item.tool : item.server) + '`',
+                    t,
+                  }),
                 ),
                 h('em', null, '↳ ' + item.fix),
-                h(CopyIssueButton, {
-                  item,
-                  target: 'MCP `' + (item.tool ? item.server + '/' + item.tool : item.server) + '`',
-                  t,
-                }),
               )
             }),
           ),
@@ -1097,7 +1221,7 @@ function McpView(props: { data: ReportData | null; t: Texts; lang?: string }) {
       ? h(
           'div',
           { className: 'sev-card' },
-          h('header', { className: 'sev-card-head' }, h('b', null, t.mcpFailing)),
+          h('header', { className: 'sev-card-head', style: { marginBottom: '8px' } }, h('b', null, t.mcpFailing)),
           h(
             'div',
             { className: 'sev-advice-list' },
@@ -1166,9 +1290,14 @@ function DevView(props: { data: ReportData | null; t: Texts }) {
   ]
   return h(
     'div',
-    { className: 'sev-kv' },
-    rows.map(([label, value]) =>
-      h('div', { className: 'sev-kv-row', key: label }, h('span', null, label), h('b', null, String(value))),
+    { className: 'sev-card' },
+    h('header', { className: 'sev-card-head', style: { marginBottom: '10px' } }, h('b', null, t.tabs.dev)),
+    h(
+      'div',
+      { className: 'sev-kv' },
+      rows.map(([label, value]) =>
+        h('div', { className: 'sev-kv-row', key: label }, h('span', null, label), h('b', null, String(value))),
+      ),
     ),
   )
 }

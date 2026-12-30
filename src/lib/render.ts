@@ -638,7 +638,7 @@ export function renderHtml(input: Report, options: { lang?: string; base?: strin
       )
         .map(
           ([label, v]) =>
-            `<div class="dim"><span>${esc(t.dims[label] ?? label)}</span><i style="width:${v !== null && Number.isFinite(v) ? Math.max(0, Math.min(100, v)) : 0}%;background:${scoreColor(v)}"></i><b>${fmt(v)}</b></div>`,
+            `<div class="dim"><div class="dim-head"><span>${esc(t.dims[label] ?? label)}</span><b>${fmt(v)}</b></div><span class="track"><i style="width:${v !== null && Number.isFinite(v) ? Math.max(0, Math.min(100, v)) : 0}%;background:${scoreColor(v)}"></i></span></div>`,
         )
         .join('')
       const security = s.security
@@ -723,52 +723,72 @@ export function renderHtml(input: Report, options: { lang?: string; base?: strin
 <title>Skill eval</title>
 <style>
 :root{color-scheme:light dark}
-body{margin:0;padding:28px;font:14px/1.55 ui-sans-serif,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",sans-serif;background:#fafafa;color:#18181b}
-@media (prefers-color-scheme:dark){body{background:#111113;color:#e7e7ea}.card{background:#1a1a1e!important;border-color:#2a2a30!important}.meta{color:#8f8f9a}}
-h1{font-size:19px;margin:0 0 4px}
-.sub{color:#71717a;margin-bottom:22px;font-size:12px}
-.grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fill,minmax(360px,1fr))}
-.card{background:#fff;border:1px solid #e5e5e9;border-radius:12px;padding:16px}
-header{display:flex;align-items:center;gap:10px;margin-bottom:10px}
-.name{font-weight:600;font-size:15px;flex:1;word-break:break-all}
-.grade{font-weight:700;font-size:18px}
-.total{font-variant-numeric:tabular-nums;font-weight:600}
-.dims{display:grid;gap:5px;margin-bottom:10px}
-.dim{display:grid;grid-template-columns:98px 1fr 38px;align-items:center;gap:8px;font-size:11px;color:#71717a}
-.dim i{display:block;height:6px;border-radius:3px;background:#ddd;min-width:2px}
-.dim b{text-align:right;font-variant-numeric:tabular-nums;color:#3f3f46}
-@media (prefers-color-scheme:dark){.dim b{color:#c9c9d1}}
-.meta{font-size:11px;color:#8f8f9a;margin-bottom:8px}
-.chips{display:flex;flex-wrap:wrap;gap:4px;margin:-3px 0 8px}
-.chip{font-size:10px;line-height:1.6;padding:0 7px;border-radius:999px;background:#f4f4f5;color:#52525b;white-space:nowrap}
+*{box-sizing:border-box}
+body{margin:0;padding:24px 24px 48px;font:13px/1.5 ui-sans-serif,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",sans-serif;background:#fafafa;color:#18181b}
+.wrap{max-width:1080px;margin:0 auto}
+@media (prefers-color-scheme:dark){
+  body{background:#09090b;color:#f4f4f5}
+  .card{background:#18181b!important;border-color:#27272a!important}
+  .dims{border-color:#27272a!important}
+  .meta,.sub,.dim{color:#a1a1aa!important}
+  .track{background:#27272a!important}
+  .dim b{color:#f4f4f5!important}
+  .advice{border-color:#27272a!important}
+  .advice li{border-bottom-color:#27272a!important}
+  .advice li span{color:#a1a1aa!important}
+  .advice li em{color:#e4e4e7!important}
+  .block th{color:#a1a1aa!important;border-color:#27272a!important}
+  .block td{border-color:#27272a!important}
+  .steps span,.evidence ul{color:#d4d4d8!important}
+  .steps em{color:#a1a1aa!important}
+}
+h1{font-size:18px;font-weight:700;letter-spacing:-0.02em;margin:0 0 4px}
+.sub{color:#52525b;margin-bottom:8px;font-size:12px}
+.sub a{color:#4d6bfe;text-decoration:none;font-weight:500}
+.sub a:hover{text-decoration:underline}
+.grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(440px,1fr));margin-top:16px}
+@media (max-width:560px){body{padding:16px 12px 32px}.grid{grid-template-columns:1fr}.dims{grid-template-columns:repeat(2,minmax(0,1fr))!important}}
+.card{background:#fff;border:1px solid #e4e4e7;border-radius:10px;padding:16px 20px}
+header{display:flex;align-items:center;gap:8px;margin-bottom:12px}
+.name{font-weight:650;font-size:14.5px;letter-spacing:-0.015em;flex:1;word-break:break-word}
+.grade{font-weight:700;font-size:13px;font-variant-numeric:tabular-nums}
+.total{font-variant-numeric:tabular-nums;font-weight:700;font-size:14px}
+.dims{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;padding:12px 0;border-top:1px solid #e4e4e7;border-bottom:1px solid #e4e4e7;margin-bottom:10px}
+.dim{display:flex;flex-direction:column;gap:6px;font-size:11.5px;color:#52525b;min-width:0}
+.dim-head{display:flex;justify-content:space-between;align-items:baseline;gap:6px}
+.track{display:block;height:4px;border-radius:2px;background:#e4e4e7;overflow:hidden}
+.dim i{display:block;height:100%;border-radius:2px;background:#d4d4d8;min-width:2px}
+.dim b{font-variant-numeric:tabular-nums;color:#18181b;font-weight:650;font-size:12.5px}
+.meta{font-size:12px;color:#52525b;margin-bottom:6px;font-variant-numeric:tabular-nums}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 8px}
+.chip{font-size:11px;font-weight:500;line-height:1.4;padding:2px 7px;border-radius:4px;background:#f4f4f5;color:#52525b;white-space:nowrap}
 .chip.security{border:1px solid #f0b4b4;background:#fff5f5;color:#b42318}
 @media (prefers-color-scheme:dark){.chip.security{border-color:#6b2b2b;background:#2a1515;color:#ff9b9b}}
-.advice{list-style:none;padding:0;margin:0;display:grid;gap:7px}
-.advice li{font-size:12px;padding-left:9px;border-left:3px solid #d4d4d8}
-.advice li b{display:block}
-.advice li span{display:block;color:#71717a;font-size:11px}
-.advice li em{display:block;font-style:normal;font-size:11px;color:#3f3f46;margin-top:2px}
-.advice .sev-critical{border-color:#c92a2a}
-.advice .sev-warning{border-color:#d97706}
-.advice .sev-info{border-color:#3b82f6}
-@media (prefers-color-scheme:dark){.advice li em{color:#c9c9d1}}
-.block{margin-top:26px}
-.block h2{font-size:14px;margin:0 0 8px}
-.block table{border-collapse:collapse;width:100%;font-size:12px}
-.block th{text-align:left;font-weight:600;color:#71717a;border-bottom:1px solid #e5e5e9;padding:6px 8px}
-.block td{border-bottom:1px solid #f0f0f2;padding:6px 8px;font-variant-numeric:tabular-nums}
+.advice{list-style:none;padding:0;margin:8px 0 0;display:flex;flex-direction:column;border-top:1px solid #e4e4e7}
+.advice li{font-size:12.5px;padding:10px 0 10px 12px;border-left:2px solid #d4d4d8;border-bottom:1px solid #f0f0f2;display:grid;gap:4px}
+.advice li:last-child{border-bottom:none;padding-bottom:2px}
+.advice li b{display:block;font-weight:600}
+.advice li span{display:block;color:#52525b;font-size:12px}
+.advice li em{display:block;font-style:normal;font-size:12.5px;color:#18181b}
+.advice .sev-critical{border-left-color:#c92a2a}
+.advice .sev-warning{border-left-color:#d97706}
+.advice .sev-info{border-left-color:#4d6bfe}
+.block{margin-top:28px}
+.block h2{font-size:14.5px;font-weight:650;margin:0 0 10px}
+.block table{border-collapse:collapse;width:100%;font-size:12.5px}
+.block th{text-align:left;font-weight:600;color:#52525b;border-bottom:1px solid #e4e4e7;padding:8px 10px}
+.block td{border-bottom:1px solid #f0f0f2;padding:8px 10px;font-variant-numeric:tabular-nums}
 .block td.first{font-weight:600}
-.steps{margin:0;padding-left:20px;display:grid;gap:10px;font-size:12px}
+.steps{margin:0;padding-left:20px;display:grid;gap:10px;font-size:12.5px}
 .steps b{font-weight:600}
 .steps span{color:#3f3f46}
-.steps em{font-style:normal;color:#71717a;font-size:11px;display:block;margin-top:2px}
-.evidence{list-style:none;padding:0;margin:0;display:grid;gap:10px;font-size:12px}
+.steps em{font-style:normal;color:#52525b;font-size:12px;display:block;margin-top:2px}
+.evidence{list-style:none;padding:0;margin:0;display:grid;gap:10px;font-size:12.5px}
 .evidence > li > b{display:block;margin-bottom:3px}
-.evidence ul{margin:0;padding-left:18px;color:#52525b;font-size:11.5px}
-@media (prefers-color-scheme:dark){.steps span,.evidence ul{color:#c9c9d1}}
-@media (prefers-color-scheme:dark){.block th{border-color:#2a2a30}.block td{border-color:#232329}}
+.evidence ul{margin:0;padding-left:18px;color:#52525b;font-size:12px}
 </style></head>
 <body>
+<div class="wrap">
 <h1>${esc(t.title)}</h1>
 ${toggle}
 <div class="sub">${esc(scoringLine)}</div>
@@ -809,5 +829,5 @@ ${tableSection(
       esc(run.skills.slice(0, 3).join(', ')),
     ]),
 )}
-</body></html>`
+</div></body></html>`
 }

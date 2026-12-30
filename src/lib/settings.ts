@@ -543,18 +543,33 @@ export function renderConfigHtml({
 <title>${zh ? '技能评测 · 配置' : 'Skill eval · Config'}</title>
 <style>
 :root{color-scheme:light dark}
-body{margin:0;padding:28px;font:14px/1.55 ui-sans-serif,-apple-system,"Segoe UI",Roboto,sans-serif;background:#fafafa;color:#18181b;max-width:760px}
-@media (prefers-color-scheme:dark){body{background:#111113;color:#e7e7ea}section{background:#1a1a1e!important;border-color:#2a2a30!important}input{background:#111113!important;color:#e7e7ea!important}h2{color:#d4d4d8!important}.row small,.sub{color:#a1a1aa!important}}
-h1{font-size:18px;margin:0 0 4px}
-.sub{color:#71717a;font-size:12px;margin-bottom:18px}
-section{background:#fff;border:1px solid #e5e5e9;border-radius:12px;padding:14px 16px;margin-bottom:14px}
-h2{font-size:13px;margin:0 0 10px;color:#52525b}
-.row{display:grid;grid-template-columns:minmax(180px,1fr) 200px;gap:12px;align-items:center;font-size:12px;padding:9px 0;border-bottom:1px solid #f0f0f2}.row .label{display:flex;flex-direction:column;gap:2px}.row small{color:#71717a;font-size:11px;font-weight:400}.row .control{display:flex;align-items:center;gap:6px;justify-content:flex-end}.row .control em{font-style:normal;color:#71717a;font-size:11px}
-.row input[type=number]{padding:5px 7px;border:1px solid #d4d4d8;border-radius:7px;font:inherit}
+*{box-sizing:border-box}
+body{margin:0 auto;padding:28px 24px 48px;font:13.5px/1.55 ui-sans-serif,-apple-system,"Segoe UI",Roboto,sans-serif;background:#f8fafc;color:#18181b;max-width:780px}
+@media (prefers-color-scheme:dark){
+  body{background:#09090b;color:#f4f4f5}
+  section{background:#18181b!important;border-color:#27272a!important;box-shadow:none!important}
+  input[type=number]{background:#09090b!important;border-color:#3f3f46!important;color:#f4f4f5!important}
+  h2{color:#f4f4f5!important}
+  .row{border-color:#27272a!important}
+  .row small,.sub,.row .control em{color:#a1a1aa!important}
+}
+h1{font-size:20px;font-weight:700;letter-spacing:-0.02em;margin:0 0 6px}
+.sub{color:#52525b;font-size:12.5px;margin-bottom:18px}
+section{background:#fff;border:1px solid #e4e4e7;border-radius:10px;padding:16px 20px;margin-bottom:12px}
+h2{font-size:13.5px;font-weight:650;margin:0 0 8px;color:#18181b}
+.row{display:grid;grid-template-columns:minmax(180px,1fr) 184px;gap:14px;align-items:center;font-size:12.5px;padding:10px 0;border-bottom:1px solid #f0f0f2}
+.row:last-child{border-bottom:none;padding-bottom:2px}
+.row .label{display:flex;flex-direction:column;gap:2px}
+.row small{color:#52525b;font-size:11.5px;font-weight:400;line-height:1.4}
+.row .control{display:flex;align-items:center;gap:8px;justify-content:flex-end}
+.row .control em{font-style:normal;color:#52525b;font-size:11.5px;min-width:52px;text-align:left;white-space:nowrap}
+.row input[type=number]{width:108px;height:32px;padding:0 9px;border:1px solid #d4d4d8;border-radius:6px;font:inherit;text-align:right;font-variant-numeric:tabular-nums}
 .row.check{grid-template-columns:24px 1fr}
-button{padding:8px 16px;border-radius:9px;border:1px solid #18181b;background:#18181b;color:#fff;font:inherit;cursor:pointer}
-a{color:#3b82f6;text-decoration:none;font-size:12px}
-.banner{padding:8px 12px;border-radius:9px;font-size:12px;margin-bottom:14px}
+button{height:32px;padding:0 16px;border-radius:6px;border:1px solid #4d6bfe;background:#4d6bfe;color:#fff;font:inherit;font-size:12.5px;font-weight:600;cursor:pointer}
+button:hover{opacity:.9}
+a{color:#4d6bfe;text-decoration:none;font-size:12.5px;font-weight:500}
+a:hover{text-decoration:underline}
+.banner{padding:10px 14px;border-radius:10px;font-size:12.5px;margin-bottom:14px}
 .banner.ok{background:#dcfce7;color:#166534}
 .banner.err{background:#fee2e2;color:#991b1b}
 </style></head>

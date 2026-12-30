@@ -327,6 +327,7 @@ async function mountClient(options: Fake = {}, overrides: Fake = {}) {
     fetched.push(target)
     const method = String((init && init.method) || 'GET').toUpperCase()
     if (options.failFetch) throw new Error('boom')
+    if (options.hangFetch) return new Promise(() => {})
     if (options.versionedMissing && !target.endsWith('/data')) {
       return {
         ok: false,
@@ -719,7 +720,8 @@ test('the config button opens the in-panel settings instead of window.open', asy
   assert.equal(opened.length, 0, 'no window.open call')
   const dialog = host.querySelector('[role="dialog"]')
   assert.ok(dialog, 'settings dialog is rendered')
-  assert.match(dialog.textContent, /评分配置|Scoring settings/)
+  assert.ok(dialog.querySelector('.sev-settings'), 'settings form is rendered inside dialog')
+  assert.match(dialog.textContent, /评分权重与阈值|Scoring/)
   // A link the shell cannot honour is worse than no link.
   assert.equal(/在网页里打开|Open in the web/.test(dialog.textContent), false)
   // Escape closes it and restores the board.
@@ -1715,4 +1717,156 @@ test('settings presets mark unsaved changes and saving refreshes the board', asy
     fetched.slice(beforeSave).some((url) => url.startsWith('/skill-eval/data')),
     'saving settings triggers board report reload',
   )
+})
+
+test('board CSS avoids duplicate card/grade definitions, wraps inner layout, and keeps tabs unwrapped', async () => {
+  const { window, registrations, React } = await mountClient()
+  const Panel = registrations.find((item) => item.registration.name === 'main').Component
+  const { host, root } = createHost(window, { height: '600px' })
+  await act(async () => {
+    root.render(React.createElement(Panel))
+  })
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 30))
+  })
+  assert.ok(host.querySelector('.sev-panel .sev-panel-inner'), 'board content is wrapped in .sev-panel-inner')
+  const css = [...host.querySelectorAll('style')].map((node) => node.textContent || '').join('\n')
+  assert.match(css, /\.sev-tab\{[^}]*white-space:\s*nowrap/, '.sev-tab prevents mid-word wrapping')
+  assert.equal((css.match(/(?:^|\n)\.sev-card\{/g) || []).length, 1, 'top-level .sev-card rule should be defined once')
+  assert.equal(
+    (css.match(/(?:^|\n)\.sev-grade\{/g) || []).length,
+    1,
+    'top-level .sev-grade rule should be defined once',
+  )
+  assert.match(css, /\.sev-evidence \.sev-chip\{/, 'evidence chips have a scoped rule distinct from filterbar buttons')
+  assert.match(
+    css,
+    /\.sev-filterbar \.sev-chip/,
+    'filterbar chips use a scoped rule instead of global .sev-chip override',
+  )
+})
+
+test('skill cards render score pills, semantic evidence tones, and severity badges without raw emoji titles', async () => {
+  const report = {
+    ...REPORT,
+    skills: [
+      {
+        ...REPORT.skills[0],
+        security: { critical: 1, warning: 0, info: 0, findings: [] },
+      },
+    ],
+  }
+  const { window, registrations, React } = await mountClient({ report })
+  const Panel = registrations.find((item) => item.registration.name === 'main').Component
+  const { host, root } = createHost(window, { height: '600px' })
+  await act(async () => {
+    root.render(React.createElement(Panel))
+  })
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 30))
+  })
+  const card = host.querySelector('.sev-card')
+  assert.ok(card, 'skill card renders')
+  const scorePill = card.querySelector('.sev-card-head .sev-score-pill')
+  assert.ok(scorePill, 'score pill groups grade and total inside card header')
+  assert.ok(scorePill.querySelector('.sev-grade'))
+  assert.ok(scorePill.querySelector('.sev-total'))
+
+  const secChip = [...card.querySelectorAll('.sev-evidence .sev-chip')].find((node) =>
+    (node.textContent || '').includes('安全'),
+  )
+  assert.ok(secChip?.classList.contains('sev-chip--danger'), 'security chip has danger tone')
+  const outcomeChip = [...card.querySelectorAll('.sev-evidence .sev-chip')].find((node) =>
+    (node.textContent || '').includes('产出'),
+  )
+  assert.ok(outcomeChip?.classList.contains('sev-chip--good'), 'outcomes chip has good tone')
+
+  const badge = card.querySelector('.sev-advice li .sev-sev-badge')
+  assert.ok(badge, 'advice item renders a semantic severity badge')
+  assert.equal(badge.textContent, '严重')
+  const titleEl = card.querySelector('.sev-advice li b')
+  assert.ok(titleEl)
+  assert.doesNotMatch(titleEl.textContent || '', /^(?:🛑|⚠️|ℹ️)/, 'advice title omits raw emoji prefix')
+})
+
+test('settings modal omits duplicate inner heading while standalone settings page keeps it', async () => {
+  const { window, registrations, React } = await mountClient()
+  const Panel = registrations.find((item) => item.registration.name === 'main').Component
+  const { host, root } = createHost(window, { height: '600px' })
+  await act(async () => {
+    root.render(React.createElement(Panel))
+  })
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 30))
+  })
+  const configBtn = [...host.querySelectorAll('.sev-head-actions .sev-btn')].find(
+    (node) => (node.textContent || '').trim() === '配置',
+  )
+  assert.ok(configBtn, 'config button exists')
+  await act(async () => {
+    configBtn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  })
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 40))
+  })
+  const dialog = host.querySelector('[role="dialog"]')
+  assert.ok(dialog, 'config dialog opens')
+  assert.equal(dialog.querySelector('.sev-settings-heading'), null, 'modal hides duplicate inner heading')
+
+  const Config = registrations.find((item) => item.registration.name === 'plugins.bundle.config').Component
+  const { host: pageHost, root: pageRoot } = createHost(window)
+  await act(async () => {
+    pageRoot.render(React.createElement(Config, { view: 'page' }))
+  })
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 40))
+  })
+  assert.ok(pageHost.querySelector('.sev-settings-heading'), 'standalone settings page keeps heading')
+})
+
+test('swiss-grid redesign uses underline tabs, 4-column charts/dims, icon actions, and triage grid', async () => {
+  const report = {
+    ...REPORT,
+    loopPlans: [
+      {
+        empty: false,
+        skill: 'pdf-tools',
+        score: { total: 89.5, grade: 'B' },
+        budget: 2,
+        priority: { score: 8.5 },
+        chosen: [{ id: 'user-corrections', severity: 'warning', title: 'Tighten trigger', titleZh: '收紧触发描述' }],
+      },
+    ],
+  }
+  const { window, registrations, React } = await mountClient({ report })
+  const Panel = registrations.find((item) => item.registration.name === 'main').Component
+  const { host, root } = createHost(window, { height: '800px' })
+  await act(async () => {
+    root.render(React.createElement(Panel))
+  })
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 30))
+  })
+  const css = [...host.querySelectorAll('style')].map((node) => node.textContent || '').join('\n')
+  assert.match(css, /\.sev-dims\{[^}]*repeat\(4,\s*minmax\(0,\s*1fr\)\)/, 'dimensions use 4-column desktop strip')
+  assert.match(css, /\.sev-charts\{[^}]*repeat\(4,\s*minmax\(0,\s*1fr\)\)/, 'charts use 4-column desktop strip')
+  assert.match(css, /\.sev-tabs\{[^}]*border-bottom:/, 'tabs use underline border-bottom architecture')
+  assert.match(css, /\.sev-next-list\{[^}]*repeat\(3,\s*minmax\(0,\s*1fr\)\)/, 'next steps use 3-column triage grid')
+  assert.ok(
+    host.querySelectorAll('.sev-head-actions svg[aria-hidden="true"]').length >= 4,
+    'header actions carry SVG icons',
+  )
+  assert.ok(host.querySelector('.sev-search-wrap svg[aria-hidden="true"]'), 'search input includes inline search icon')
+})
+
+test('board shows accessible skeleton loader while initial telemetry request is pending', async () => {
+  const { window, registrations, React } = await mountClient({ hangFetch: true })
+  const Panel = registrations.find((item) => item.registration.name === 'main').Component
+  const { host, root } = createHost(window, { height: '600px' })
+  await act(async () => {
+    root.render(React.createElement(Panel))
+  })
+  const skel = host.querySelector('.sev-skeleton[aria-busy="true"]')
+  assert.ok(skel, 'skeleton loader renders with aria-busy while loading')
+  assert.match(skel.textContent || '', /正在读取遥测/)
 })

@@ -178,7 +178,7 @@ function ReportOverlay() {
                     title: t.close,
                     autoFocus: true,
                   },
-                  '✕',
+                  h(CloseIcon, { size: 14 }),
                 ),
               ),
             ),

@@ -11,7 +11,7 @@ function stepDeltaTone(delta: unknown): 'flat' | 'up' | 'down' {
 }
 
 function StepKpi(props: { label: string; value: string }) {
-  return h('div', { className: 'sev-kpi' }, h('b', null, props.value), h('span', null, props.label))
+  return h('div', { className: 'sev-kpi' }, h('span', null, props.label), h('b', null, props.value))
 }
 
 function StepRow(props: { step: StepData; previous?: StepData; t: Texts; onFilter: (skill: string) => void }) {

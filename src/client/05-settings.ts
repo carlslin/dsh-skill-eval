@@ -137,11 +137,12 @@ async function saveSettings(values: Record<string, unknown>): Promise<boolean> {
   }
 }
 
-function SettingsForm(props: { webOpen?: boolean }) {
+function SettingsForm(props: { webOpen?: boolean; inDialog?: boolean }) {
   const { lang, t } = useLang()
   // The web config page is a second surface; inside the desktop shell
   // window.open is denied, so the in-panel dialog hides the link it cannot honour.
   const webOpen = !props || props.webOpen !== false
+  const inDialog = Boolean(props && props.inDialog === true)
   const state = useSettings()
   const [draft, setDraft] = useState<Record<string, unknown> | null>(null)
   useEffect(() => {
@@ -219,18 +220,20 @@ function SettingsForm(props: { webOpen?: boolean }) {
     'div',
     { className: 'sev-settings' },
     h('style', { key: 'sev-settings-style' }, STYLES + '\n' + TURN_STYLES),
-    h('div', { className: 'sev-settings-heading' }, lang === 'zh' ? '评分配置' : 'Scoring settings'),
-    h(
-      'div',
-      { className: 'sev-settings-sub' },
-      lang === 'zh'
-        ? webOpen
-          ? '保存后立即生效；网页配置页提供同一组字段。'
-          : '保存后立即生效。'
-        : webOpen
-          ? 'Saved values apply immediately; the web config page exposes the same fields.'
-          : 'Saved values apply immediately.',
-    ),
+    inDialog ? null : h('div', { className: 'sev-settings-heading' }, lang === 'zh' ? '评分配置' : 'Scoring settings'),
+    inDialog
+      ? null
+      : h(
+          'div',
+          { className: 'sev-settings-sub' },
+          lang === 'zh'
+            ? webOpen
+              ? '保存后立即生效；网页配置页提供同一组字段。'
+              : '保存后立即生效。'
+            : webOpen
+              ? 'Saved values apply immediately; the web config page exposes the same fields.'
+              : 'Saved values apply immediately.',
+        ),
     h(
       'div',
       { className: 'sev-presets' },
@@ -326,7 +329,7 @@ function SettingsForm(props: { webOpen?: boolean }) {
         { className: 'sev-settings-actions' },
         h(
           'button',
-          { type: 'button', className: 'sev-btn', disabled: state.saving, onClick: save },
+          { type: 'button', className: 'sev-btn sev-btn--primary', disabled: state.saving, onClick: save },
           state.saving ? t.settingsSaving : t.settingsSave,
         ),
         h(

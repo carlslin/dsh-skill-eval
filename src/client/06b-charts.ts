@@ -34,9 +34,9 @@ function ScoreHistogram(props: { skills: SkillData[]; t: Texts }) {
   const counts = buckets.map((bucket) => values.filter((value) => value >= bucket.min && value <= bucket.max).length)
   const max = Math.max(1, ...counts)
   const average = values.reduce((sum, value) => sum + value, 0) / values.length
-  const width = 300
-  const height = 124
-  const pad = 22
+  const width = 240
+  const height = 104
+  const pad = 16
   const barWidth = (width - pad * 2) / buckets.length
   const plotHeight = height - pad - 18
   const averageY = height - pad - (Math.max(0, Math.min(100, average)) / 100) * plotHeight
@@ -51,29 +51,48 @@ function ScoreHistogram(props: { skills: SkillData[]; t: Texts }) {
         role: 'img',
         'aria-label': `${t.chartScoreDist}: ${buckets.map((bucket, index) => `${bucket.label} ${counts[index]}`).join(', ')}`,
       },
+      h('line', {
+        x1: pad,
+        x2: width - pad,
+        y1: height - pad - plotHeight * 0.5,
+        y2: height - pad - plotHeight * 0.5,
+        stroke: 'var(--dsw-alias-border-l1, #e4e4e7)',
+        strokeWidth: 0.75,
+        strokeDasharray: '2 3',
+      }),
+      h('line', {
+        x1: pad,
+        x2: width - pad,
+        y1: height - pad,
+        y2: height - pad,
+        stroke: 'var(--dsw-alias-border-l1, #e4e4e7)',
+        strokeWidth: 1,
+      }),
       counts.map((count, index) => {
         const barHeight = count === 0 ? 0 : Math.max(2, (count / max) * plotHeight)
-        const x = pad + index * barWidth + 6
+        const x = pad + index * barWidth + 4
         return h(
           'g',
           { key: buckets[index].label },
+          h('title', null, `${buckets[index].label}: ${count}`),
           h('rect', {
             x,
             y: height - pad - barHeight,
-            width: Math.max(4, barWidth - 12),
+            width: Math.max(4, barWidth - 8),
             height: barHeight,
             rx: 3,
             fill: scoreColor(buckets[index].max),
-            opacity: count === 0 ? 0.18 : 0.9,
+            opacity: count === 0 ? 0.16 : 0.9,
           }),
           count > 0
             ? h(
                 'text',
                 {
-                  x: x + Math.max(4, barWidth - 12) / 2,
+                  x: x + Math.max(4, barWidth - 8) / 2,
                   y: height - pad - barHeight - 4,
                   textAnchor: 'middle',
-                  fontSize: 9,
+                  fontSize: 9.5,
+                  fontWeight: 600,
                   fill: 'currentColor',
                 },
                 String(count),
@@ -82,12 +101,12 @@ function ScoreHistogram(props: { skills: SkillData[]; t: Texts }) {
           h(
             'text',
             {
-              x: x + Math.max(4, barWidth - 12) / 2,
-              y: height - 6,
+              x: x + Math.max(4, barWidth - 8) / 2,
+              y: height - 3,
               textAnchor: 'middle',
-              fontSize: 8,
+              fontSize: 8.5,
               fill: 'currentColor',
-              opacity: 0.65,
+              opacity: 0.72,
             },
             buckets[index].label,
           ),
@@ -99,12 +118,19 @@ function ScoreHistogram(props: { skills: SkillData[]; t: Texts }) {
         y1: averageY,
         y2: averageY,
         stroke: CHART_COLORS.blue,
-        strokeWidth: 1.5,
-        strokeDasharray: '4 3',
+        strokeWidth: 1.25,
+        strokeDasharray: '3 3',
       }),
       h(
         'text',
-        { x: width - pad, y: Math.max(10, averageY - 4), textAnchor: 'end', fontSize: 9, fill: CHART_COLORS.blue },
+        {
+          x: width - pad,
+          y: Math.max(10, averageY - 3),
+          textAnchor: 'end',
+          fontSize: 9,
+          fontWeight: 600,
+          fill: CHART_COLORS.blue,
+        },
         `${t.chartAvg} ${fmt(average)}`,
       ),
     ),
@@ -178,7 +204,15 @@ function ValidityDonut(props: { validity?: ReportData['validity'] | null; t: Tex
           role: 'img',
           'aria-label': segments.map((segment) => `${segment.label} ${segment.value}`).join(', '),
         },
-        h('circle', { cx: 42, cy: 42, r: radius, fill: 'none', stroke: '#e4e4e7', strokeWidth: 9, opacity: 0.45 }),
+        h('circle', {
+          cx: 42,
+          cy: 42,
+          r: radius,
+          fill: 'none',
+          stroke: 'var(--dsw-alias-border-l1, #e4e4e7)',
+          strokeWidth: 7,
+          opacity: 0.85,
+        }),
         segments.map((segment) => {
           const length = (segment.value / total) * circumference
           const circle = h('circle', {
@@ -188,7 +222,7 @@ function ValidityDonut(props: { validity?: ReportData['validity'] | null; t: Tex
             r: radius,
             fill: 'none',
             stroke: segment.color,
-            strokeWidth: 9,
+            strokeWidth: 7,
             strokeDasharray: `${length} ${circumference - length}`,
             strokeDashoffset: -offset,
             transform: 'rotate(-90 42 42)',
@@ -199,12 +233,12 @@ function ValidityDonut(props: { validity?: ReportData['validity'] | null; t: Tex
         }),
         h(
           'text',
-          { x: 42, y: 39, textAnchor: 'middle', fontSize: 15, fontWeight: 700, fill: 'currentColor' },
+          { x: 42, y: 40, textAnchor: 'middle', fontSize: 16, fontWeight: 700, fill: 'currentColor' },
           String(withCI),
         ),
         h(
           'text',
-          { x: 42, y: 52, textAnchor: 'middle', fontSize: 8, fill: 'currentColor', opacity: 0.65 },
+          { x: 42, y: 54, textAnchor: 'middle', fontSize: 9.5, fill: 'currentColor', opacity: 0.72 },
           `${t.chartWithCI}`,
         ),
       ),
@@ -301,7 +335,7 @@ function McpLatencyChart(props: {
       ),
       h(
         'ul',
-        { className: 'sev-chart-legend' },
+        { className: 'sev-chart-legend sev-chart-legend--inline' },
         h('li', null, h('i', { style: { background: CHART_COLORS.blue } }), t.chartP50),
         h('li', null, h('i', { style: { background: CHART_COLORS.yellow } }), t.chartP95),
         h('li', null, h('i', { style: { background: CHART_COLORS.red } }), t.chartThreshold + ' ' + fmtMs(threshold)),
@@ -317,9 +351,9 @@ function SessionActivityChart(props: { runs?: ReportData['runs'] | null; t: Text
     .sort((a, b) => a.lastAt - b.lastAt)
     .slice(-12)
   if (rows.length === 0) return h(ChartCard, { title: t.chartSessions }, chartEmpty(t))
-  const width = 300
-  const height = 104
-  const pad = 18
+  const width = 240
+  const height = 96
+  const pad = 12
   const plot = height - pad - 14
   const max = Math.max(1, ...rows.map((run) => (run.toolCalls || 0) + (run.loads || 0)))
   const barWidth = (width - pad * 2) / rows.length
@@ -347,6 +381,14 @@ function SessionActivityChart(props: { runs?: ReportData['runs'] | null; t: Text
           )
           .join('; '),
       },
+      h('line', {
+        x1: pad,
+        x2: width - pad,
+        y1: height - pad,
+        y2: height - pad,
+        stroke: 'var(--dsw-alias-border-l1, #e4e4e7)',
+        strokeWidth: 1,
+      }),
       rows.map((run, index) => {
         const calls = run.toolCalls || 0
         const loads = run.loads || 0
@@ -356,6 +398,11 @@ function SessionActivityChart(props: { runs?: ReportData['runs'] | null; t: Text
         return h(
           'g',
           { key: `${run.sessionId}-${index}` },
+          h(
+            'title',
+            null,
+            `${new Date(run.lastAt).toLocaleTimeString()} · ${loads} ${t.chartLoads} · ${calls} ${t.chartCalls} · ${errors} ${t.chartErrors}`,
+          ),
           h('rect', {
             x,
             y: height - pad - barHeight,
@@ -363,7 +410,7 @@ function SessionActivityChart(props: { runs?: ReportData['runs'] | null; t: Text
             height: barHeight,
             rx: 2,
             fill: CHART_COLORS.blue,
-            opacity: 0.8,
+            opacity: 0.85,
           }),
           errors > 0
             ? h('rect', {
@@ -379,7 +426,7 @@ function SessionActivityChart(props: { runs?: ReportData['runs'] | null; t: Text
       }),
       h(
         'text',
-        { x: pad, y: height - 3, fontSize: 8, fill: 'currentColor', opacity: 0.7 },
+        { x: pad, y: height - 1, fontSize: 9, fill: 'currentColor', opacity: 0.78 },
         `${totals.loads} ${t.chartLoads} · ${totals.calls} ${t.chartCalls} · ${totals.errors} ${t.chartErrors}`,
       ),
     ),
