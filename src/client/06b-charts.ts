@@ -377,7 +377,7 @@ function SessionActivityChart(props: { runs?: ReportData['runs'] | null; t: Text
         'aria-label': rows
           .map(
             (run) =>
-              `${new Date(run.lastAt).toLocaleTimeString()}: ${run.loads || 0} ${t.chartLoads}, ${run.errors || 0} ${t.chartErrors}`,
+              `${new Date(run.lastAt).toLocaleTimeString()}: ${run.loads || 0} ${t.chartLoads}, ${run.toolCalls || 0} ${t.chartCalls}, ${run.errors || 0} ${t.chartErrors}`,
           )
           .join('; '),
       },

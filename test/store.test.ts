@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { appendFile, chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { EventStore, foldSamples } from '../src/lib/store.ts'
+import { EventStore, foldSamples, withFileLock } from '../src/lib/store.ts'
 
 async function withStore<T>(
   fn: (store: EventStore, dir: string) => Promise<T>,
@@ -275,8 +275,16 @@ test('a failed rotation keeps the error and does not wipe a successful append', 
       // writePrivateAtomic fail (rm without recursive).
       await store.append({ t: 'window', at: 1, windowId: 'w0', skill: 'a', filler: 'x'.repeat(80) })
       const before = (await stat(store.file)).size
-      const temp = `${store.file}.tmp`
-      await mkdir(temp)
+      const fsMod = await import('node:fs/promises')
+      const origRename = fsMod.default.rename
+      let failOnce = true
+      fsMod.default.rename = (async (...args: Parameters<typeof origRename>) => {
+        if (failOnce && String(args[1]) === store.file) {
+          failOnce = false
+          throw Object.assign(new Error('injected rename failure'), { code: 'EIO' })
+        }
+        return origRename(...args)
+      }) as typeof origRename
       try {
         await store.append({ t: 'window', at: 99, windowId: 'w-new', skill: 'a', filler: 'y'.repeat(900) })
         assert.ok(store.failed, `rotation failure should stay recorded, got ${store.failed}`)
@@ -287,7 +295,7 @@ test('a failed rotation keeps the error and does not wipe a successful append', 
         assert.ok(after > 800, `file should still be over the cap after a failed rotate, got ${after}`)
         assert.ok(after > before, 'the new record must remain on disk')
       } finally {
-        await rm(temp, { recursive: true, force: true })
+        fsMod.default.rename = origRename
       }
       await store.append({ t: 'window', at: 100, windowId: 'w-ok', skill: 'a', filler: 'z'.repeat(40) })
       assert.equal(store.failed, null)
@@ -326,4 +334,48 @@ test('foldSamples excludes loads older than the latest append-only reset marker'
   assert.equal(alpha?.samples.length, 1)
   assert.equal(alpha?.samples[0].at, 300)
   assert.equal(beta?.samples.length, 1)
+})
+
+test('readAll does not duplicate records when bytes are appended between stat and read', async () => {
+  await withStore(async (store) => {
+    const lineA = `${JSON.stringify({ t: 'skill', at: 1, sessionId: 's', skill: 'a', callId: 'c1', ok: true })}\n`
+    const lineB = `${JSON.stringify({ t: 'skill', at: 2, sessionId: 's', skill: 'a', callId: 'c2', ok: true })}\n`
+    await writeFile(store.file, lineA, 'utf8')
+    const fsMod = await import('node:fs/promises')
+    const origStat = fsMod.default.stat
+    let injected = false
+    fsMod.default.stat = (async (...args: Parameters<typeof origStat>) => {
+      const info = await origStat(...args)
+      if (!injected && String(args[0]) === store.file) {
+        injected = true
+        await fsMod.appendFile(store.file, lineB, 'utf8')
+      }
+      return info
+    }) as typeof origStat
+    try {
+      const first = await store.readAll()
+      const second = await store.readAll()
+      assert.equal(second.length, first.length, 'second readAll must not duplicate appended records')
+    } finally {
+      fsMod.default.stat = origStat
+    }
+  })
+})
+
+test('withFileLock does not delete a replacement lock owned by another holder', async () => {
+  await withStore(async (store) => {
+    const fsMod = await import('node:fs/promises')
+    const lockFile = `${store.file}.lock`
+    await withFileLock(lockFile, async () => {
+      await fsMod.rm(lockFile, { force: true })
+      await writeFile(
+        lockFile,
+        JSON.stringify({ pid: process.pid, token: 'other-owner', at: Date.now() }) + '\n',
+        'utf8',
+      )
+    })
+    const remaining = JSON.parse(await fsMod.readFile(lockFile, 'utf8'))
+    assert.equal(remaining.token, 'other-owner', 'releasing original holder must not remove a replacement lockfile')
+    await fsMod.rm(lockFile, { force: true })
+  })
 })

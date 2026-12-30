@@ -1870,3 +1870,58 @@ test('board shows accessible skeleton loader while initial telemetry request is 
   assert.ok(skel, 'skeleton loader renders with aria-busy while loading')
   assert.match(skel.textContent || '', /正在读取遥测/)
 })
+
+test('clickable runs rows support keyboard activation and settings modal restores opener focus', async () => {
+  const { window, registrations, React } = await mountClient()
+  const Panel = registrations.find((item) => item.registration.name === 'main').Component
+  const { host, root } = createHost(window, { height: '800px' })
+  await act(async () => {
+    root.render(React.createElement(Panel))
+  })
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 30))
+  })
+
+  // UI05: SessionActivityChart aria-label includes tool calls count
+  const sessionSvg = [...host.querySelectorAll('.sev-chart svg')].find((el) =>
+    (el.getAttribute('aria-label') || '').includes('加载'),
+  )
+  assert.ok(sessionSvg, 'session activity chart renders')
+  assert.match(sessionSvg.getAttribute('aria-label') || '', /调用/, 'session chart aria-label includes calls count')
+
+  // UI03: Settings row collapses to single column on narrow viewports
+  const configBtn = [...host.querySelectorAll('.sev-head-actions .sev-btn')].find((node) =>
+    (node.textContent || '').includes('配置'),
+  )
+  assert.ok(configBtn, 'config button exists')
+  ;(configBtn as HTMLElement).focus()
+  await act(async () => {
+    configBtn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  })
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 40))
+  })
+  const css = [...host.querySelectorAll('style')].map((n) => n.textContent || '').join('\n')
+  assert.match(css, /@media\(max-width:520px\)\{[^}]*\.sev-settings-row\{grid-template-columns:1fr/)
+
+  // UI02: Escape restores focus to the config button, not the dialog close button
+  await act(async () => {
+    window.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' }))
+  })
+  assert.equal(window.document.activeElement, configBtn, 'closing settings dialog restores focus to opener')
+
+  // UI01: Runs row is keyboard focusable and Enter navigates to Steps view
+  const runsTab = [...host.querySelectorAll('.sev-tab')].find((tab) => tab.textContent === '按运行')
+  assert.ok(runsTab)
+  await act(async () => {
+    runsTab.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  })
+  const row = host.querySelector('.sev-tr--click')
+  assert.ok(row, 'clickable run row renders')
+  assert.equal(row.getAttribute('role'), 'button')
+  assert.equal(row.getAttribute('tabindex'), '0')
+  await act(async () => {
+    row.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  })
+  assert.ok(host.querySelector('.sev-steps'), 'Enter on run row opens StepsView')
+})

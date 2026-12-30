@@ -560,3 +560,72 @@ test('explicit message feedback suppresses text-correction advice', () => {
     false,
   )
 })
+
+test('prune-candidate requires ci.high strictly below pruneMaxScore (no +5 grace)', () => {
+  const windows = Array.from({ length: 12 }, () => ({
+    toolCalls: 1,
+    errors: 0,
+    errorNames: [],
+    corrections: [],
+    otherSkills: [],
+    turnEnded: true,
+  }))
+  const stats = aggregate(windows.map((window) => sample({ window })))
+  const overlapping = buildAdvice({
+    stats,
+    static: null,
+    score: { total: 59, ci: { low: 54, high: 64 }, dimensions: {} },
+    minSamples: 3,
+    windows,
+    pruneMaxScore: 60,
+  })
+  assert.equal(
+    overlapping.some((item) => item.id === 'prune-candidate'),
+    false,
+    'CI crossing pruneMaxScore must not emit prune-candidate',
+  )
+  const boundary = buildAdvice({
+    stats,
+    static: null,
+    score: { total: 59, ci: { low: 50, high: 60 }, dimensions: {} },
+    minSamples: 3,
+    windows,
+    pruneMaxScore: 60,
+  })
+  assert.equal(
+    boundary.some((item) => item.id === 'prune-candidate'),
+    false,
+    'CI upper bound equal to pruneMaxScore must not emit prune-candidate',
+  )
+  const clear = buildAdvice({
+    stats,
+    static: null,
+    score: { total: 59, ci: { low: 50, high: 59.9 }, dimensions: {} },
+    minSamples: 3,
+    windows,
+    pruneMaxScore: 60,
+  })
+  assert.equal(
+    clear.some((item) => item.id === 'prune-candidate'),
+    true,
+    'CI strictly below pruneMaxScore emits prune-candidate',
+  )
+})
+
+test('zero-call windows do not inflate sample count for post-load-errors critical severity', () => {
+  const windows = [
+    { toolCalls: 1, errors: 1, errorNames: ['Boom'], corrections: [], otherSkills: [], turnEnded: true },
+    ...Array.from({ length: 7 }, () => ({
+      toolCalls: 0,
+      errors: 0,
+      errorNames: [],
+      corrections: [],
+      otherSkills: [],
+      turnEnded: true,
+    })),
+  ]
+  const stats = aggregate(windows.map((window) => sample({ window })))
+  const advice = buildAdvice({ stats, static: null, score: { dimensions: {} }, minSamples: 3, windows })
+  const rule = byId(advice, 'post-load-errors')
+  assert.ok(rule === undefined || rule.severity !== 'critical', '1 failed call + 7 empty windows must not be critical')
+})

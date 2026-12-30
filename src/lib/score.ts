@@ -23,6 +23,14 @@ export const DEFAULT_WEIGHTS = Object.freeze({
   efficiency: 0.15,
 })
 
+/** Canonical percent-form default weights matching the Cordis config schema and settings UI. */
+export const DEFAULT_WEIGHTS_PERCENT = Object.freeze({
+  static: 30,
+  reliability: 25,
+  effectiveness: 30,
+  efficiency: 15,
+})
+
 /** Bump when a scoring rule changes: static profiles and reports carry it so a jump is explainable. */
 export const RUBRIC_VERSION = '2026-12-03.1'
 
@@ -32,14 +40,47 @@ export const DEFAULT_THRESHOLDS = Object.freeze({
   excellent: 90,
 })
 
+/** Accept any positive relative weights (0-1 or percent) and normalise without premature rounding. */
+export function normalizeWeights(input: unknown = {}): Weights {
+  const raw: Record<string, unknown> = { ...DEFAULT_WEIGHTS, ...(input && typeof input === 'object' ? input : {}) }
+  const cleaned = {} as Weights
+  let sum = 0
+  for (const key of Object.keys(DEFAULT_WEIGHTS) as Array<keyof Weights>) {
+    const value = Number(raw[key])
+    const weight = Number.isFinite(value) && value > 0 ? value : 0
+    cleaned[key] = weight
+    sum += weight
+  }
+  if (!(sum > 0)) return { ...DEFAULT_WEIGHTS }
+  const out = {} as Weights
+  for (const key of Object.keys(cleaned) as Array<keyof Weights>) out[key] = cleaned[key] / sum
+  return out
+}
+
+/** Normalise and sort grade thresholds so excellent >= good >= pass in (0, 100]. */
+export function resolveThresholds(input: unknown): Thresholds {
+  const raw: Record<string, unknown> = { ...DEFAULT_THRESHOLDS, ...(input && typeof input === 'object' ? input : {}) }
+  const pick = (key: string, fallback: number) => {
+    const value = Number(raw[key])
+    return Number.isFinite(value) && value > 0 && value <= 100 ? value : fallback
+  }
+  const bands = [
+    pick('excellent', DEFAULT_THRESHOLDS.excellent),
+    pick('good', DEFAULT_THRESHOLDS.good),
+    pick('pass', DEFAULT_THRESHOLDS.pass),
+  ].sort((a, b) => b - a)
+  return { excellent: bands[0], good: bands[1], pass: bands[2] }
+}
+
 export function gradeOf(score: unknown, thresholds: Partial<Thresholds> = DEFAULT_THRESHOLDS): string {
   if (score === null || score === undefined || score === '') return '?'
   const s = Number(score)
   if (!Number.isFinite(s)) return '?'
+  const clean = resolveThresholds(thresholds)
   const bands: Array<[number, string]> = [
-    [thresholds.excellent ?? 90, 'A'],
-    [thresholds.good ?? 80, 'B'],
-    [thresholds.pass ?? 70, 'C'],
+    [clean.excellent, 'A'],
+    [clean.good, 'B'],
+    [clean.pass, 'C'],
     [60, 'D'],
     [0, 'F'],
   ]
@@ -99,11 +140,16 @@ function round(n: number, digits = 1): number | null {
   return Math.round(n * f) / f
 }
 
+function nonNegFinite(value: unknown): number {
+  const n = Number(value)
+  return Number.isFinite(n) && n > 0 ? n : 0
+}
+
 export function median(nums: unknown[]): number | null {
   const xs = nums.filter((n): n is number => Number.isFinite(n)).sort((a, b) => a - b)
   if (xs.length === 0) return null
   const mid = Math.floor(xs.length / 2)
-  return xs.length % 2 === 1 ? xs[mid] : (xs[mid - 1] + xs[mid]) / 2
+  return xs.length % 2 === 1 ? xs[mid] : xs[mid - 1] + (xs[mid] - xs[mid - 1]) / 2
 }
 
 // ---------------------------------------------------------------------------
@@ -493,16 +539,16 @@ export function aggregate(samples: unknown, options: { cacheReadWeight?: number 
   for (const w of windows) {
     const t = w.tokens
     if (!t || typeof t !== 'object') continue
-    tokens.input += Number(t.input) || 0
-    tokens.output += Number(t.output) || 0
-    tokens.cacheRead += Number(t.cacheRead) || 0
-    tokens.calls += Number(t.calls) || 0
+    tokens.input += nonNegFinite(t.input)
+    tokens.output += nonNegFinite(t.output)
+    tokens.cacheRead += nonNegFinite(t.cacheRead)
+    tokens.calls += nonNegFinite(t.calls)
   }
-  const cacheWeight = finiteOr(options.cacheReadWeight, 0)
+  const cacheWeight = Math.max(0, finiteOr(options.cacheReadWeight, 0))
   const billable = tokens.input + tokens.output + tokens.cacheRead * cacheWeight
   // Only windows that actually carried model usage count: older windows were
   // recorded before token capture existed and would dilute the per-load cost.
-  const tokenWindows = windows.filter((w) => w.tokens && (Number(w.tokens.calls) || 0) > 0).length
+  const tokenWindows = windows.filter((w) => w.tokens && nonNegFinite(w.tokens.calls) > 0).length
   const tokensPerLoad = tokenWindows > 0 && tokens.calls > 0 ? billable / tokenWindows : null
   const tokensPerCall = tokens.calls > 0 ? billable / tokens.calls : null
 
@@ -702,22 +748,10 @@ export function scoreSkill({
     effectiveness: effectivenessScore(stats, modality),
     efficiency: efficiencyScore(stats, tokenBudgetPerLoad, modality),
   }
-  // Merge partial overrides over the defaults, sanitize, and fall back to the
-  // defaults when nothing positive remains. Direct callers (tests, scripts)
-  // must get the same semantics as report.normalizeWeights.
-  const merged: Record<keyof Weights, number> = { ...DEFAULT_WEIGHTS, ...(weights ?? {}) }
-  for (const key of Object.keys(merged) as Array<keyof Weights>) {
-    const w = Number(merged[key])
-    merged[key] = Number.isFinite(w) && w > 0 ? w : 0
-  }
-  if (!Object.values(merged).some((w) => w > 0)) Object.assign(merged, DEFAULT_WEIGHTS)
-  // Sort inverted threshold overrides (e.g. {excellent:50, good:90}) instead of
-  // trusting caller order; gradeOf assumes excellent>=good>=pass.
-  const bands = [thresholds.excellent ?? 90, thresholds.good ?? 80, thresholds.pass ?? 70]
-    .map((v) => (Number.isFinite(Number(v)) && Number(v) > 0 && Number(v) <= 100 ? Number(v) : NaN))
-    .map((v, i) => (Number.isFinite(v) ? v : [90, 80, 70][i]))
-    .sort((a, b) => b - a)
-  const cleanThresholds = { excellent: bands[0], good: bands[1], pass: bands[2] }
+  // Share one canonical weight and threshold normalisation across report.ts
+  // and direct callers so scale-invariance always holds.
+  const merged = normalizeWeights(weights)
+  const cleanThresholds = resolveThresholds(thresholds)
   let weighted = 0
   let weightSum = 0
   const used: Partial<Weights> = {}
@@ -772,7 +806,7 @@ export function bootstrapCallRate(
       calls += Number(w.toolCalls) || 0
       errors += Number(w.errors) || 0
     }
-    if (calls > 0) rates.push(errors / calls)
+    if (calls > 0) rates.push(Math.min(1, Math.max(0, errors / calls)))
   }
   if (rates.length === 0) return null
   rates.sort((a, b) => a - b)
@@ -780,7 +814,7 @@ export function bootstrapCallRate(
   // single discrete point; ceil keeps the 2.5%/97.5% ranks honest.
   const at = (p: number) => rates[Math.min(rates.length - 1, Math.max(0, Math.ceil(p * rates.length) - 1))]
   return {
-    mean: Math.min(1, totalErrors / totalCalls),
+    mean: Math.min(1, Math.max(0, totalErrors / totalCalls)),
     low: at(0.025),
     high: at(0.975),
     resamples: rates.length,
@@ -794,7 +828,7 @@ export function bootstrapRate<T>(
   isHit: (row: T) => boolean,
   options: { resamples?: number; seed?: number } = {},
 ): Interval | null {
-  const rows: T[] = Array.isArray(windows) ? windows.filter(Boolean) : []
+  const rows: T[] = Array.isArray(windows) ? windows.filter((row) => row !== null && row !== undefined) : []
   const resamples = finiteOr(options.resamples, 400)
   if (rows.length < 2 || resamples <= 0) return null
   const random = mulberry32(finiteOr(options.seed, 1))

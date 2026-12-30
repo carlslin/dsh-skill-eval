@@ -12,7 +12,7 @@ import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { escapeHtml as escape } from './html.ts'
-import { ensurePrivateDir, writePrivateAtomic } from './store.ts'
+import { ensurePrivateDir, withFileLock, writePrivateAtomic } from './store.ts'
 
 export interface SettingsField {
   key: string
@@ -309,6 +309,19 @@ const SET = (target: ConfigTarget, keyPath: string, value: unknown) => {
  * @param {Record<string, string|boolean|number>} input flat `key → value` map
  * @returns {{values: Record<string, unknown>, errors: Array<{key: string, message: string}>}}
  */
+const INTEGER_KEYS = new Set([
+  'minSamples',
+  'windowToolCalls',
+  'maxAdvice',
+  'ciResamples',
+  'pruneMinLoads',
+  'editBudgetMax',
+  'editBudgetMin',
+  'editBudgetHorizon',
+  'noveltyWindow',
+  'turnReportsKeep',
+])
+
 export function normalizeSettings(input: Record<string, unknown> | null | undefined): {
   values: Record<string, unknown>
   errors: Array<{ key: string; message: string }>
@@ -329,6 +342,10 @@ export function normalizeSettings(input: Record<string, unknown> | null | undefi
     }
     if (num < (field.min ?? -Infinity) || num > (field.max ?? Infinity)) {
       errors.push({ key, message: `out of range ${field.min}..${field.max}` })
+      continue
+    }
+    if (INTEGER_KEYS.has(key) && !Number.isInteger(num)) {
+      errors.push({ key, message: 'must be an integer' })
       continue
     }
     values[key] = num
@@ -362,7 +379,12 @@ export function normalizeSettings(input: Record<string, unknown> | null | undefi
       const num =
         typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() !== '' ? Number(raw.trim()) : NaN
       const field = FIELD_BY_KEY.get(flat)
-      if (!Number.isFinite(num) || num < (field?.min ?? -Infinity) || num > (field?.max ?? Infinity)) {
+      if (
+        !Number.isFinite(num) ||
+        !Number.isInteger(num) ||
+        num < (field?.min ?? -Infinity) ||
+        num > (field?.max ?? Infinity)
+      ) {
         errors.push({ key: alias, message: `out of range ${field?.min}..${field?.max}` })
         continue
       }
@@ -410,12 +432,14 @@ let saveQueue: Promise<unknown> = Promise.resolve()
 function enqueueSettingsWrite(dataDir: string, resolveValues: () => unknown): Promise<string> {
   const file = path.join(dataDir, 'settings.json')
   const job = saveQueue.then(async () => {
-    // Resolve inside the queue: a read-merge-write (updateSettings) must see
-    // the result of the previous job, not the stale file from before it.
-    const values = await resolveValues()
     await ensurePrivateDir(dataDir)
-    await writePrivateAtomic(file, `${JSON.stringify(values, null, 2)}\n`)
-    return file
+    // Cross-process lock wraps the whole read-modify-write so two hosts sharing
+    // one data directory never clobber each other's settings.
+    return withFileLock(`${file}.lock`, async () => {
+      const values = await resolveValues()
+      await writePrivateAtomic(file, `${JSON.stringify(values, null, 2)}\n`)
+      return file
+    })
   })
   saveQueue = job.catch(() => {})
   return job

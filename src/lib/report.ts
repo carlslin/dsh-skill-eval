@@ -1,5 +1,6 @@
 import { EventStore, resolveDataDir, foldSamples } from './store.ts'
-import { DEFAULT_THRESHOLDS, DEFAULT_WEIGHTS, RUBRIC_VERSION, aggregate, scoreSkill, staticProfile } from './score.ts'
+import { RUBRIC_VERSION, aggregate, normalizeWeights, resolveThresholds, scoreSkill, staticProfile } from './score.ts'
+export { normalizeWeights, resolveThresholds }
 import { EDIT_DIMENSIONS } from './dimensions.ts'
 import { bootstrapCI, type Interval95 } from './stats.ts'
 import { buildLoopPlans } from './loop.ts'
@@ -274,24 +275,6 @@ export function explorationDirective(
   }
 }
 
-/** Accept any positive relative weights (0-1 or percent) and normalise them. */
-export function normalizeWeights(input: unknown = {}): Weights {
-  const raw: Record<string, unknown> = { ...DEFAULT_WEIGHTS, ...(input && typeof input === 'object' ? input : {}) }
-  const cleaned = {} as Weights
-  let sum = 0
-  for (const key of Object.keys(DEFAULT_WEIGHTS) as Array<keyof Weights>) {
-    const value = Number(raw[key])
-    const weight = Number.isFinite(value) && value > 0 ? value : 0
-    cleaned[key] = weight
-    sum += weight
-  }
-  if (!(sum > 0)) return { ...DEFAULT_WEIGHTS }
-  const out = {} as Weights
-  for (const key of Object.keys(cleaned) as Array<keyof Weights>)
-    out[key] = Math.round((cleaned[key] / sum) * 1000) / 1000
-  return out
-}
-
 /**
  * Display weights as integers that always sum to exactly 100. Independent
  * rounding can show 29+29+29+14=101 for a legal 2/2/2/1 configuration, which
@@ -321,26 +304,6 @@ export function percentWeights(weights: Record<string, unknown> | null | undefin
     remainder -= 1
   }
   return Object.fromEntries(keys.map((key, index) => [key, base[index]]))
-}
-
-export function resolveThresholds(input: unknown): Thresholds {
-  const raw: Record<string, unknown> = { ...DEFAULT_THRESHOLDS, ...(input && typeof input === 'object' ? input : {}) }
-  const pick = (key: string, fallback: number) => {
-    const value = Number(raw[key])
-    return Number.isFinite(value) && value > 0 && value <= 100 ? value : fallback
-  }
-  const thresholds = {
-    excellent: pick('excellent', DEFAULT_THRESHOLDS.excellent),
-    good: pick('good', DEFAULT_THRESHOLDS.good),
-    pass: pick('pass', DEFAULT_THRESHOLDS.pass),
-  }
-  // Sort the three floors rather than clamping only the ends: {90, 50, 70} must
-  // become A90/B70/C50, not collapse B and C onto the same value.
-  const bands = [thresholds.excellent, thresholds.good, thresholds.pass].sort((a, b) => b - a)
-  thresholds.excellent = bands[0]
-  thresholds.good = bands[1]
-  thresholds.pass = bands[2]
-  return thresholds
 }
 
 export interface ModelMixEntry {

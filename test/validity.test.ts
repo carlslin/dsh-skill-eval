@@ -132,3 +132,20 @@ test('validity flags static scores recorded under an older rubric', () => {
   const validity = buildValidity(report)
   assert.ok(validity.cannotSay.some((line) => /older rubric/.test(line)))
 })
+
+test('validity does not blame minSamples when CI is disabled (resamples = 0)', () => {
+  const report = partial<ValidityInput & Report>({
+    scoring: { minSamples: 3, resamples: 0 },
+    skills: [{ skill: 'a', score: { total: 80, ci: null, provisional: false }, advice: [] }],
+  })
+  const validity = buildValidity(report)
+  assert.ok(
+    validity.cannotSay.some((line) => /disabled|ciResamples\s*=\s*0/i.test(line)),
+    'should state CI is disabled when resamples = 0',
+  )
+  assert.equal(
+    validity.cannotSay.some((line) => /n < 3/.test(line)),
+    false,
+    'must not claim sample count is below minSamples when provisional is false and resamples is 0',
+  )
+})

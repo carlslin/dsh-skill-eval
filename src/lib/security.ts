@@ -267,17 +267,26 @@ function lineAt(starts: number[], index: number): number {
 
 function codeBlockRanges(lines: string[]): Array<[number, number]> {
   const ranges: Array<[number, number]> = []
-  let start = -1
+  let open: { char: '`' | '~'; len: number; startLine: number } | null = null
   for (let i = 0; i < lines.length; i += 1) {
-    if (/^\s*(?:```|~~~)/.test(lines[i])) {
-      if (start === -1) start = i + 2
-      else {
-        ranges.push([start, i])
-        start = -1
+    const line = lines[i]
+    if (!open) {
+      const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
+      if (!match) continue
+      const marker = match[1]
+      const info = match[2]
+      // CommonMark forbids backticks in the info string of a backtick fence.
+      if (marker[0] === '`' && info.includes('`')) continue
+      open = { char: marker[0] as '`' | '~', len: marker.length, startLine: i + 2 }
+    } else {
+      const match = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line)
+      if (match && match[1][0] === open.char && match[1].length >= open.len) {
+        ranges.push([open.startLine, i])
+        open = null
       }
     }
   }
-  if (start !== -1) ranges.push([start, lines.length])
+  if (open) ranges.push([open.startLine, lines.length])
   return ranges
 }
 

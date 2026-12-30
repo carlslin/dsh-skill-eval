@@ -78,9 +78,13 @@ export function buildValidity(report: ValidityInput | null | undefined, options:
   if (ranked === false) canSay.push('at least two skills are a statistical tie')
   if (ledger.accept > 0) canSay.push(`${ledger.accept} edit(s) screened and accepted before applying`)
   if (withCI < skills.length) {
-    cannotSay.push(
-      `${skills.length - withCI} skill(s) have no interval yet (n < ${minSamples}) — their score is provisional`,
-    )
+    if (resamples === 0) {
+      cannotSay.push(`${skills.length - withCI} skill(s) have no interval (intervals disabled: ciResamples = 0)`)
+    } else if (provisional > 0) {
+      cannotSay.push(`${provisional} skill(s) have no interval yet (n < ${minSamples}) — their score is provisional`)
+    } else {
+      cannotSay.push(`${skills.length - withCI} skill(s) have no interval yet (insufficient bootstrap resamples)`)
+    }
   }
   if (skills.length < 3) cannotSay.push('too few skills to estimate a ranking or a cross-skill baseline')
   const mixedModels = skills.filter(
@@ -121,8 +125,15 @@ export function buildValidity(report: ValidityInput | null | undefined, options:
   if (withCI > 0) canSayZh.push(`${withCI} 个技能的 95% 区间（bootstrap 重采样：${resamples ?? '未知'}）`)
   if (ranked === false) canSayZh.push('至少两个技能在统计上打平')
   if (ledger.accept > 0) canSayZh.push(`${ledger.accept} 项改动在应用前经过审查并被接受`)
-  if (withCI < skills.length)
-    cannotSayZh.push(`${skills.length - withCI} 个技能还没有区间（样本 < ${minSamples}），分数是临时值`)
+  if (withCI < skills.length) {
+    if (resamples === 0) {
+      cannotSayZh.push(`${skills.length - withCI} 个技能没有区间（区间计算已关闭：ciResamples = 0）`)
+    } else if (provisional > 0) {
+      cannotSayZh.push(`${provisional} 个技能还没有区间（样本 < ${minSamples}），分数是临时值`)
+    } else {
+      cannotSayZh.push(`${skills.length - withCI} 个技能还没有区间（有效 bootstrap 重采样不足）`)
+    }
+  }
   if (skills.length < 3) cannotSayZh.push('技能太少，无法估计排名或跨技能基线')
   if (mixedModels > 0) {
     canSayZh.push(mixedModels + ' 个技能记录了模型组合')

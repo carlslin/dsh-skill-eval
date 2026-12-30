@@ -248,4 +248,5 @@ const TURN_STYLES = [
   '.sev-turn-advice-item{display:grid;gap:2px}',
   '.sev-turn-advice-title{display:flex;align-items:center;gap:6px;flex-wrap:wrap;color:var(--dsw-alias-label-primary, #18181b)}',
   '.sev-turn-advice-item em{font-style:normal;font-size:11.5px;color:var(--dsw-alias-label-secondary, #52525b);padding-left:4px}',
+  '@media(max-width:520px){.sev-settings-row{grid-template-columns:1fr;gap:8px}.sev-settings-control{justify-content:start}}',
 ].join('\n')

@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   DEFAULT_WEIGHTS,
+  bootstrapCallRate,
   bootstrapRate,
   aggregate,
   gradeOf,
@@ -485,4 +486,50 @@ test('aggregate computes tokensPerCall alongside tokensPerLoad', () => {
   ])
   assert.equal(stats.tokensPerLoad, 3000)
   assert.equal(stats.tokensPerCall, 1000)
+})
+
+test('bootstrapRate preserves valid false entries in boolean arrays', () => {
+  const ci = bootstrapRate([false, true, false, true], Boolean, { resamples: 200, seed: 5 })
+  assert.ok(ci, 'boolean false entries must not be filtered out before counting')
+  assert.equal(ci.mean, 0.5)
+  assert.equal(ci.windows, 4)
+})
+
+test('bootstrapCallRate clamps error rate interval to [0, 1]', () => {
+  const ci = bootstrapCallRate(
+    [
+      { toolCalls: 1, errors: 2 },
+      { toolCalls: 1, errors: 2 },
+    ],
+    { resamples: 100, seed: 3 },
+  )
+  assert.ok(ci)
+  assert.ok(ci.mean >= 0 && ci.mean <= 1)
+  assert.ok(ci.low >= 0 && ci.low <= 1)
+  assert.ok(ci.high >= 0 && ci.high <= 1)
+})
+
+test('median avoids overflow on large finite values and aggregate ignores invalid tokens', () => {
+  assert.equal(median([1e308, 1e308]), 1e308)
+  const stats = aggregate([
+    {
+      at: 1,
+      ok: true,
+      loadMs: 10,
+      window: {
+        toolCalls: 1,
+        errors: 0,
+        corrections: [],
+        otherSkills: [],
+        turnEnded: true,
+        tokens: { input: Infinity, output: -50, cacheRead: 100, calls: 1 },
+      },
+    },
+  ])
+  assert.equal(stats.tokensPerLoad, 0)
+  assert.equal(stats.tokensPerCall, 0)
+})
+
+test('gradeOf sorts inverted thresholds consistently with scoreSkill', () => {
+  assert.equal(gradeOf(75, { excellent: 50, good: 90, pass: 70 }), 'B')
 })

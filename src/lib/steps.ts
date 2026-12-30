@@ -65,6 +65,12 @@ export interface Step {
   score: NonNullable<ReturnType<typeof scoreStep>>
 }
 
+function optionalNumber(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null
+  const num = Number(value)
+  return Number.isFinite(num) ? num : null
+}
+
 /** Sanitise + score the raw `step` records, oldest first. */
 export function buildSteps(
   records: unknown,
@@ -76,10 +82,10 @@ export function buildSteps(
     const scored = scoreStep(record, thresholds)
     if (!scored) continue
     steps.push({
-      at: Number.isFinite(Number(record.at)) ? Number(record.at) : null,
+      at: optionalNumber(record.at),
       sessionId: record.sessionId,
-      turn: Number.isFinite(Number(record.turn)) ? Number(record.turn) : null,
-      step: Number.isFinite(Number(record.step)) ? Number(record.step) : null,
+      turn: optionalNumber(record.turn),
+      step: optionalNumber(record.step),
       durationMs: count(record.durationMs),
       toolCalls: count(record.toolCalls),
       errors: count(record.errors),

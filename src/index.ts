@@ -19,7 +19,7 @@
 import path from 'node:path'
 import z from '@deepseek-ai/schemastery'
 import { createAnalyzer } from './lib/report.ts'
-import { DEFAULT_THRESHOLDS, DEFAULT_WEIGHTS } from './lib/score.ts'
+import { DEFAULT_THRESHOLDS, DEFAULT_WEIGHTS_PERCENT } from './lib/score.ts'
 import { createRecorder } from './lib/recorder.ts'
 import type { ResolveSkill } from './lib/recorder.ts'
 import { manifestUrl, packageVersion, PLUGIN_VERSION } from './lib/version.ts'
@@ -289,7 +289,7 @@ export function apply(ctx: Host, config: PluginConfig): void {
 
   // Fill the same defaults the schema would, so the settings API can report
   // effective values even when it is called from a bare config object.
-  cfg.weights = { ...DEFAULT_WEIGHTS, ...(cfg.weights ?? {}) }
+  cfg.weights = { ...DEFAULT_WEIGHTS_PERCENT, ...(cfg.weights ?? {}) }
   cfg.thresholds = { ...DEFAULT_THRESHOLDS, ...(cfg.thresholds ?? {}) }
   // Settings saved from the browser page win over the profile config; they are
   // applied before the analyzer reads the object so a reload and a live edit

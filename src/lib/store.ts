@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
@@ -41,47 +42,122 @@ function isEditLine(line: string): boolean {
   }
 }
 
-/** Write-and-rename atomically; a leftover .tmp keeps its old mode, so recreate it. */
+/** Write-and-rename atomically using a unique temp file to avoid cross-process collisions. */
 export async function writePrivateAtomic(file: string, content: string): Promise<void> {
-  const temp = `${file}.tmp`
-  await fs.rm(temp, { force: true })
-  await fs.writeFile(temp, content, { encoding: 'utf8', mode: 0o600 })
-  await fs.rename(temp, file)
+  const temp = `${file}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`
+  try {
+    await fs.writeFile(temp, content, { encoding: 'utf8', mode: 0o600 })
+    await fs.rename(temp, file)
+  } catch (error) {
+    await fs.rm(temp, { force: true }).catch(() => {})
+    throw error
+  }
 }
 
 const LOCK_STALE_MS = 10_000
+const LOCK_HARD_STALE_MS = 60_000
+const LOCK_STEAL_STALE_MS = 5_000
 const LOCK_TIMEOUT_MS = 15_000
 
-/**
- * Serialize appends across processes: two hosts can share one data dir, and a
- * write between another process's read and rename lands in the replaced inode
- * and is silently lost. The lock file is `events.jsonl.lock`; a lock older
- * than LOCK_STALE_MS is treated as a crash leftover and removed.
- */
+interface LockRecord {
+  pid?: number
+  token?: string
+  at?: number
+}
+
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return errorCode(error) === 'EPERM'
+  }
+}
+
+async function readLockRecord(lockFile: string): Promise<LockRecord | null> {
+  try {
+    const raw = await fs.readFile(lockFile, 'utf8')
+    const parsed = JSON.parse(raw)
+    return parsed && typeof parsed === 'object' ? (parsed as LockRecord) : null
+  } catch {
+    return null
+  }
+}
+
 function errorCode(error: unknown): unknown {
   return error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined
 }
 
-async function withFileLock<T>(lockFile: string, fn: () => Promise<T>): Promise<T> {
+/**
+ * Serialize file mutations across processes using an owner-token lockfile, a
+ * heartbeat that keeps legitimately slow holders fresh, and a short-lived
+ * takeover mutex (`.steal`) that prevents two waiters from deleting a fresh
+ * lock acquired by the winner.
+ */
+export async function withFileLock<T>(lockFile: string, fn: () => Promise<T>): Promise<T> {
   const started = Date.now()
+  const token = randomUUID()
+  const stealFile = `${lockFile}.steal`
   for (;;) {
     try {
-      await (await fs.open(lockFile, 'wx', 0o600)).close()
+      const fh = await fs.open(lockFile, 'wx', 0o600)
+      try {
+        await fh.writeFile(JSON.stringify({ pid: process.pid, token, at: Date.now() }) + '\n', 'utf8')
+      } finally {
+        await fh.close()
+      }
       break
     } catch (error) {
       if (errorCode(error) !== 'EEXIST') throw error
       const info = await fs.stat(lockFile).catch(() => null)
-      if (info && Date.now() - info.mtimeMs > LOCK_STALE_MS) {
-        // Only one waiter may take a dead lock over: rename is atomic, so a
-        // loser gets ENOENT instead of deleting the winner's fresh lock (two
-        // rm calls after a crash could otherwise hand out two owners at once).
-        const stolen = `${lockFile}.stale.${process.pid}`
-        try {
-          await fs.rename(lockFile, stolen)
-          await fs.rm(stolen, { force: true })
-        } catch (stealError) {
-          if (errorCode(stealError) !== 'ENOENT') throw stealError
+      const ageMs = info ? Date.now() - info.mtimeMs : 0
+      if (info && ageMs > LOCK_STALE_MS) {
+        const staleRecord = await readLockRecord(lockFile)
+        const stalePid = typeof staleRecord?.pid === 'number' ? staleRecord.pid : 0
+        const aliveOther = stalePid > 0 && stalePid !== process.pid && isPidAlive(stalePid)
+        // Never steal from a live peer process unless it exceeded the hard ceiling.
+        if (!aliveOther || ageMs > LOCK_HARD_STALE_MS) {
+          let stealHandle: Awaited<ReturnType<typeof fs.open>> | null = null
+          try {
+            stealHandle = await fs.open(stealFile, 'wx', 0o600)
+          } catch (stealErr) {
+            if (errorCode(stealErr) === 'EEXIST') {
+              const stealInfo = await fs.stat(stealFile).catch(() => null)
+              if (stealInfo && Date.now() - stealInfo.mtimeMs > LOCK_STEAL_STALE_MS) {
+                await fs.rm(stealFile, { force: true }).catch(() => {})
+              }
+            } else {
+              throw stealErr
+            }
+          }
+          if (stealHandle) {
+            await stealHandle.close()
+            try {
+              const currentInfo = await fs.stat(lockFile).catch(() => null)
+              if (currentInfo && Date.now() - currentInfo.mtimeMs > LOCK_STALE_MS) {
+                const currentRecord = await readLockRecord(lockFile)
+                const sameToken =
+                  typeof staleRecord?.token === 'string' &&
+                  staleRecord.token.length > 0 &&
+                  currentRecord?.token === staleRecord.token
+                const sameLegacy =
+                  !staleRecord?.token &&
+                  !currentRecord?.token &&
+                  currentInfo.ino === info.ino &&
+                  currentInfo.mtimeMs === info.mtimeMs
+                if (sameToken || sameLegacy) {
+                  await fs.rm(lockFile, { force: true })
+                }
+              }
+            } finally {
+              await fs.rm(stealFile, { force: true }).catch(() => {})
+            }
+          }
         }
+        if (Date.now() - started > LOCK_TIMEOUT_MS)
+          throw new Error('events.jsonl is locked by another process', { cause: error })
+        await new Promise((resolve) => setTimeout(resolve, 15))
         continue
       }
       if (Date.now() - started > LOCK_TIMEOUT_MS)
@@ -89,10 +165,22 @@ async function withFileLock<T>(lockFile: string, fn: () => Promise<T>): Promise<
       await new Promise((resolve) => setTimeout(resolve, 15))
     }
   }
+  const heartbeat = setInterval(
+    () => {
+      const now = new Date()
+      fs.utimes(lockFile, now, now).catch(() => {})
+    },
+    Math.floor(LOCK_STALE_MS / 3),
+  )
+  heartbeat.unref?.()
   try {
     return await fn()
   } finally {
-    await fs.rm(lockFile, { force: true })
+    clearInterval(heartbeat)
+    const current = await readLockRecord(lockFile)
+    if (current?.token === token) {
+      await fs.rm(lockFile, { force: true })
+    }
   }
 }
 
@@ -313,9 +401,9 @@ export class EventStore {
    * only parse newly written bytes.
    */
   async readAll(): Promise<StoredRecord[]> {
-    let st: { ino: number; size: number }
+    let handle: Awaited<ReturnType<typeof fs.open>>
     try {
-      st = await fs.stat(this.file)
+      handle = await fs.open(this.file, 'r')
     } catch (error) {
       if (errorCode(error) === 'ENOENT') {
         this.cache = null
@@ -323,60 +411,57 @@ export class EventStore {
       }
       throw error
     }
-    const cache = this.cache
-    if (cache && cache.ino === st.ino && st.size === cache.size) {
-      return [...cache.records]
-    }
-    if (cache && cache.ino === st.ino && st.size > cache.size) {
-      const length = st.size - cache.size
-      const buffer = Buffer.alloc(length)
-      const handle = await fs.open(this.file, 'r')
-      try {
-        await handle.read(buffer, 0, length, cache.size)
-      } finally {
-        await handle.close()
+    try {
+      const st = await handle.stat()
+      const cache = this.cache
+      if (cache && cache.ino === st.ino && st.size === cache.size) {
+        return [...cache.records]
       }
-      const chunk = cache.tail + buffer.toString('utf8')
-      const lines = chunk.split('\n')
-      const tail = lines.pop() ?? ''
-      const next = [...cache.records]
+      if (cache && cache.ino === st.ino && st.size > cache.size) {
+        const length = st.size - cache.size
+        const buffer = Buffer.alloc(length)
+        let totalRead = 0
+        while (totalRead < length) {
+          const { bytesRead } = await handle.read(buffer, totalRead, length - totalRead, cache.size + totalRead)
+          if (bytesRead === 0) break
+          totalRead += bytesRead
+        }
+        const chunk = cache.tail + buffer.subarray(0, totalRead).toString('utf8')
+        const lines = chunk.split('\n')
+        const tail = lines.pop() ?? ''
+        const next = [...cache.records]
+        for (const line of lines) {
+          const trimmed = line.trim()
+          if (trimmed.length === 0) continue
+          try {
+            next.push(JSON.parse(trimmed))
+          } catch {
+            // torn write — ignore
+          }
+        }
+        this.cache = { ino: st.ino, size: cache.size + totalRead, records: next, tail }
+        return [...next]
+      }
+      const rawBuf = await handle.readFile()
+      const raw = rawBuf.toString('utf8')
+      const endsWithNewline = raw.length === 0 || raw.endsWith('\n')
+      const lines = raw.split('\n')
+      const tail = endsWithNewline ? '' : (lines.pop() ?? '')
+      const out: StoredRecord[] = []
       for (const line of lines) {
         const trimmed = line.trim()
         if (trimmed.length === 0) continue
         try {
-          next.push(JSON.parse(trimmed))
+          out.push(JSON.parse(trimmed))
         } catch {
           // torn write — ignore
         }
       }
-      this.cache = { ino: st.ino, size: st.size, records: next, tail }
-      return [...next]
+      this.cache = { ino: st.ino, size: rawBuf.length, records: out, tail }
+      return [...out]
+    } finally {
+      await handle.close()
     }
-    let raw: string
-    try {
-      raw = await fs.readFile(this.file, 'utf8')
-    } catch (error) {
-      if (errorCode(error) === 'ENOENT') {
-        this.cache = null
-        return []
-      }
-      throw error
-    }
-    const endsWithNewline = raw.length === 0 || raw.endsWith('\n')
-    const lines = raw.split('\n')
-    const tail = endsWithNewline ? '' : (lines.pop() ?? '')
-    const out: StoredRecord[] = []
-    for (const line of lines) {
-      const trimmed = line.trim()
-      if (trimmed.length === 0) continue
-      try {
-        out.push(JSON.parse(trimmed))
-      } catch {
-        // torn write — ignore
-      }
-    }
-    this.cache = { ino: st.ino, size: st.size, records: out, tail }
-    return [...out]
   }
 
   async size(): Promise<number> {

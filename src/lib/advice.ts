@@ -266,7 +266,8 @@ function gated(
 
 function gatedCalls(windows: WindowRecord[] | null | undefined, threshold: number, resamples: number): Gate {
   if (!Array.isArray(windows) || windows.length === 0) return { level: 'strong', ci: null }
-  if (windows.length < 8) {
+  const exposed = windows.filter((w) => (Number(w?.toolCalls) || 0) > 0).length
+  if (exposed < 8) {
     const ci = bootstrapCallRate(windows, { resamples, seed: 17 })
     if (!ci) return { level: 'mean', ci: null }
     if (ci.mean <= threshold) return { level: 'none', ci }
@@ -483,7 +484,7 @@ export function buildAdvice({
     total < pruneMaxScore &&
     ci &&
     typeof ci.high === 'number' &&
-    ci.high < pruneMaxScore + 5
+    ci.high < pruneMaxScore
   ) {
     out.push({
       id: 'prune-candidate',

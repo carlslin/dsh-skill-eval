@@ -703,7 +703,7 @@ test('the configuration page is served and a POST saves working overrides', asyn
     assert.match(saved.body, /Saved and applied/)
 
     const data = JSON.parse((await callPrefixRoute(registered, 'GET', '/skill-eval/data')).body)
-    assert.equal(data.scoring.weights.static, 0.5)
+    assert.ok(Math.abs(data.scoring.weights.static - 0.5) < 1e-12)
     assert.equal(data.scoring.minSamples, 4)
 
     const persisted = JSON.parse(
@@ -737,14 +737,14 @@ test('the settings API reads and writes overrides for the native config page', a
     const payload = JSON.parse(read.body)
     assert.equal(Array.isArray(payload.fields), true)
     assert.ok(payload.fields.some((field: Fake) => field.key === 'weights.static'))
-    assert.equal(payload.values['weights.static'], 0.3)
+    assert.equal(payload.values['weights.static'], 30)
 
-    const write = await call('POST', JSON.stringify({ minSamples: 5, 'weights.static': 0.35 }))
+    const write = await call('POST', JSON.stringify({ minSamples: 5, 'weights.static': 35 }))
     assert.equal(write.statusCode, 200)
     const saved = JSON.parse(write.body)
     assert.equal(saved.saved, true)
     assert.equal(saved.values.minSamples, 5)
-    assert.equal(saved.values['weights.static'], 0.35)
+    assert.equal(saved.values['weights.static'], 35)
 
     const data = JSON.parse((await callPrefixRoute(registered, 'GET', '/skill-eval/data')).body)
     assert.equal(data.scoring.minSamples, 5)

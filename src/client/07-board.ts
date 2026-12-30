@@ -162,6 +162,7 @@ function BoardPanel() {
   const copyJsonTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const mounted = useRef(true)
   const [configOpen, setConfigOpen] = useState(false)
+  const configOpenerRef = useRef<Element | null>(null)
   useEffect(() => {
     ensureReport()
     return () => {
@@ -175,13 +176,14 @@ function BoardPanel() {
   // denied there), so the dialog is the entry point that always works.
   useEffect(() => {
     if (!configOpen) return undefined
-    const opener = typeof document !== 'undefined' ? document.activeElement : null
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setConfigOpen(false)
     }
     window.addEventListener('keydown', onKey)
     return () => {
       window.removeEventListener('keydown', onKey)
+      const opener = configOpenerRef.current
+      configOpenerRef.current = null
       if (opener instanceof HTMLElement) opener.focus()
     }
   }, [configOpen])
@@ -311,7 +313,10 @@ function BoardPanel() {
               type: 'button',
               className: 'sev-btn',
               title: t.rowConfigSummary,
-              onClick: () => setConfigOpen(true),
+              onClick: () => {
+                configOpenerRef.current = typeof document !== 'undefined' ? document.activeElement : null
+                setConfigOpen(true)
+              },
             },
             h(SlidersIcon, { size: 13 }),
             t.config,
@@ -1065,7 +1070,17 @@ function DataTable(props: {
         {
           className: 'sev-tr' + (onRowClick ? ' sev-tr--click' : ''),
           key: String(index),
+          role: onRowClick ? 'button' : undefined,
+          tabIndex: onRowClick ? 0 : undefined,
           onClick: onRowClick ? () => onRowClick(index) : undefined,
+          onKeyDown: onRowClick
+            ? (event: import('react').KeyboardEvent) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault()
+                  onRowClick(index)
+                }
+              }
+            : undefined,
         },
         cells.map((cell, cellIndex) =>
           h('span', { key: String(cellIndex), className: cellIndex === 0 ? 'sev-strong' : undefined }, cell),

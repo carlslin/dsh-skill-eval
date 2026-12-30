@@ -280,3 +280,15 @@ test('token overhead summaries use the same totals in every document', async () 
     assert.doesNotMatch(text, /650-750|600-700|500-650|500-600/, file + ': stale total')
   }
 })
+
+test('applySettings keeps percent weights consistent on percent defaults', () => {
+  const target = { weights: { static: 30, reliability: 25, effectiveness: 30, efficiency: 15 } }
+  applySettings(target, { 'weights.static': 40 })
+  assert.deepEqual(target.weights, { static: 40, reliability: 25, effectiveness: 30, efficiency: 15 })
+})
+
+test('normalizeSettings rejects non-integer values for integer count fields', () => {
+  const { errors } = normalizeSettings({ minSamples: 1.5, ciResamples: 19.5 })
+  const keys = errors.map((item) => item.key).sort()
+  assert.deepEqual(keys, ['ciResamples', 'minSamples'])
+})

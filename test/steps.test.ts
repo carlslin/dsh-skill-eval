@@ -65,3 +65,10 @@ test('stepsForSkill filters the trajectory by loaded skill', () => {
   assert.equal(stepsForSkill(steps, 'b').length, 2)
   assert.equal(stepsForSkill(steps, '').length, 3)
 })
+
+test('buildSteps preserves null turn/step instead of coercing to 0', () => {
+  const steps = buildSteps([{ t: 'step', at: 100, sessionId: 's', turn: null, step: null, toolCalls: 1, errors: 0 }])
+  assert.equal(steps.length, 1)
+  assert.equal(steps[0].turn, null)
+  assert.equal(steps[0].step, null)
+})

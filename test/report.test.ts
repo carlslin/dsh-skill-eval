@@ -952,3 +952,28 @@ test('report computes per-model breakdown for multi-model skills', async () => {
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('normalizeWeights keeps exact ratios without premature 3-decimal rounding', () => {
+  const w = normalizeWeights({ static: 3, reliability: 14, effectiveness: 0, efficiency: 0 })
+  assert.equal(w.static, 3 / 17)
+  assert.equal(w.reliability, 14 / 17)
+  const two = normalizeWeights({ static: 2, reliability: 2, effectiveness: 2, efficiency: 1 })
+  assert.ok(Math.abs(two.static + two.reliability + two.effectiveness + two.efficiency - 1) < 1e-12)
+})
+
+test('bootstrapCI honours options.level quantiles instead of fixing 95%', () => {
+  const samples = Array.from({ length: 40 }, (_, i) => i + 1)
+  const ci95 = bootstrapCI(samples, (draw) => draw.reduce((s, v) => s + v, 0) / draw.length, {
+    resamples: 400,
+    seed: 7,
+    level: 0.95,
+  })
+  const ci50 = bootstrapCI(samples, (draw) => draw.reduce((s, v) => s + v, 0) / draw.length, {
+    resamples: 400,
+    seed: 7,
+    level: 0.5,
+  })
+  assert.ok(ci95 && ci50)
+  assert.equal(ci50.level, 0.5)
+  assert.ok(ci50.high - ci50.low < ci95.high - ci95.low, '50% CI must be strictly narrower than 95% CI')
+})
