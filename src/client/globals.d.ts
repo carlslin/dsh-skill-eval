@@ -42,6 +42,9 @@ type ReactNode = import('react').ReactNode
 
 type ReportView = 'skills' | 'steps' | 'runs' | 'mcp' | 'dev'
 
+type SortBy = 'default' | 'score-asc' | 'score-desc' | 'loads-desc' | 'recent' | 'tokens-desc'
+type TimeRange = 'all' | '7d' | '30d'
+
 interface AppState {
   open: boolean
   view: ReportView
@@ -50,6 +53,15 @@ interface AppState {
   data: ReportData | null
   fetchedAt: number
   stepFilter?: string
+  stepOnlyIssues?: boolean
+  stepSessionFilter?: string
+  query?: string
+  onlyActionable?: boolean
+  hideProvisional?: boolean
+  sortBy?: SortBy
+  modelFilter?: string
+  timeRange?: TimeRange
+  chartsCollapsed?: boolean
 }
 
 type Advice = import('../lib/types.ts').Advice

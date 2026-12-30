@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------- utils
-// Keep in sync with package.json `version` (a test enforces it). The host
-// registers this exact path per release, so a plugin that was hot-reloaded
-// without reclaiming the canonical route still answers here.
+// Injected from package.json `version` at build time by scripts/build-client.mjs.
+// The host registers this exact path per release, so a plugin that was
+// hot-reloaded without reclaiming the canonical route still answers here.
 const DATA_VERSION = '1.27.1'
 const DATA_URL = '/skill-eval/data/' + DATA_VERSION
 const DATA_URL_FALLBACK = '/skill-eval/data'
@@ -62,23 +62,31 @@ async function fetchReport(url: string): Promise<ReportData> {
 let loadInFlight = false
 let loadGeneration = 0
 
+function dataQuerySuffix(): string {
+  const range = store.get().timeRange
+  if (range === '7d') return '?sinceDays=7'
+  if (range === '30d') return '?sinceDays=30'
+  return ''
+}
+
 function load() {
   // Refresh can be clicked repeatedly and the popup polls; only one
   // request may update the store, and only the newest request wins.
   if (loadInFlight) return
   loadInFlight = true
   const generation = (loadGeneration += 1)
+  const suffix = dataQuerySuffix()
   const finish = (patch: Partial<AppState>) => {
     if (generation !== loadGeneration) return
     store.set((state) => ({ ...state, ...patch }))
   }
   store.set((state) => ({ ...state, loading: true, error: null }))
-  fetchReport(DATA_URL)
+  fetchReport(DATA_URL + suffix)
     .catch((error: FetchError) => {
       // a host that predates the versioned alias (or a hot reload that kept
       // the canonical route) still answers on the unversioned path
       if (error && (error.status === 404 || error.notJson || error instanceof SyntaxError))
-        return fetchReport(DATA_URL_FALLBACK)
+        return fetchReport(DATA_URL_FALLBACK + suffix)
       throw error
     })
     .then((data) => {
@@ -158,40 +166,52 @@ function closeReport() {
   store.set((state) => ({ ...state, open: false }))
 }
 
-function buildMarkdown(data: ReportData | null): string {
-  if (!data || !Array.isArray(data.skills) || data.skills.length === 0) return '# skill eval: no data'
-  const lines = ['# Skill eval report', '']
+function buildMarkdown(data: ReportData | null, lang = 'zh'): string {
+  const t = TEXTS[lang === 'en' ? 'en' : 'zh']
+  if (!data || !Array.isArray(data.skills) || data.skills.length === 0) return `# ${t.title}: ${t.empty}`
+  const lines = [`# ${t.title}`, '']
+  const plans = (data.loopPlans || []).slice(0, 3)
+  if (plans.length > 0) {
+    lines.push(`## ${lang === 'zh' ? '下一步建议' : 'Next steps'}`, '')
+    for (const plan of plans) {
+      if (!plan || plan.empty || !plan.skill) continue
+      const score = plan.score || {}
+      const top = plan.chosen && plan.chosen[0] ? adviceView(plan.chosen[0], lang) : null
+      lines.push(
+        `- \`${plan.skill}\` (${fmt(score.total)} ${score.grade || '?'}${plan.priority?.score != null ? ' · p' + fmt(plan.priority.score) : ''})${
+          top ? ' — ' + top.title : ''
+        }`,
+      )
+    }
+    lines.push('')
+  }
   for (const skill of data.skills) {
     const score: NonNullable<SkillData['score']> = skill.score || {}
     const dims: NonNullable<typeof score.dimensions> = score.dimensions || {}
-    lines.push('## ' + skill.skill + ' — ' + fmt(score.total) + '/100 (' + (score.grade || '?') + ')')
+    const ci = score.ci ? ` [95% CI ${fmt(score.ci.low)}–${fmt(score.ci.high)}]` : ''
+    lines.push(`## \`${skill.skill}\` — ${fmt(score.total)}/100 (${score.grade || '?'})${ci}`)
     lines.push(
-      '- static ' +
-        fmt(dims.static) +
-        ' · reliability ' +
-        fmt(dims.reliability) +
-        ' · effectiveness ' +
-        fmt(dims.effectiveness) +
-        ' · efficiency ' +
-        fmt(dims.efficiency),
+      `- ${t.skillDimensions}: ${t.dims.static} ${fmt(dims.static)} · ${t.dims.reliability} ${fmt(dims.reliability)} · ${t.dims.effectiveness} ${fmt(dims.effectiveness)} · ${t.dims.efficiency} ${fmt(dims.efficiency)}`,
     )
     const stats: NonNullable<SkillData['stats']> = skill.stats || {}
     lines.push(
-      '- loads ' +
-        (stats.loads || 0) +
-        ' · closed ' +
-        (stats.closed || 0) +
-        ' · corrections ' +
-        pct(stats.correctionRate) +
-        ' · tool errors ' +
-        pct(stats.errRate) +
-        ' · load ' +
-        fmt(stats.p50LoadMs, 0) +
-        'ms',
+      `- ${t.skillEvidence}: ${stats.loads || 0} ${t.loads} · ${stats.closed || 0} ${t.closed} · ${t.corr} ${pct(stats.correctionRate)} · ${t.err} ${pct(stats.errRate)} · ${t.latency} ${fmt(stats.p50LoadMs, 0)}ms`,
     )
-    for (const item of (skill.advice || []).slice(0, 4)) {
-      lines.push('- [' + item.severity + '] ' + item.title + ' — ' + item.evidence)
-      lines.push('  fix: ' + item.fix)
+    const advice = (skill.topAdvice && skill.topAdvice.length ? skill.topAdvice : skill.advice || []).slice(0, 3)
+    for (const raw of advice) {
+      const item = adviceView(raw, lang)
+      lines.push(`- [${item.severity}] ${item.title} — ${item.evidence}`)
+      if (item.fix) lines.push(`  ↳ ${item.fix}`)
+    }
+    lines.push('')
+  }
+  const mcpAdvice = (data.mcpAdvice || []).slice(0, 4)
+  if (mcpAdvice.length > 0) {
+    lines.push(`## ${t.mcpFix}`, '')
+    for (const raw of mcpAdvice) {
+      const item = adviceView(raw, lang)
+      lines.push(`- [${item.severity}] ${item.title} — ${item.evidence}`)
+      if (item.fix) lines.push(`  ↳ ${item.fix}`)
     }
     lines.push('')
   }

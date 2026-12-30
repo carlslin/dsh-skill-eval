@@ -1590,3 +1590,129 @@ test('a skill card shows the DSH evidence chips and edit impact', async () => {
     'model chip',
   )
 })
+
+test('board surfaces loopPlans next steps, collapses charts, and filters provisional skills', async () => {
+  const report = {
+    ...REPORT,
+    loopPlans: [
+      {
+        empty: false,
+        skill: 'pdf-tools',
+        score: { total: 89.5, grade: 'B' },
+        budget: 2,
+        priority: { score: 12.5 },
+        chosen: [
+          {
+            id: 'user-corrections',
+            severity: 'critical',
+            title: 'User pushback',
+            titleZh: '用户否定结果',
+            evidence: '50%',
+            fix: 'Tighten contract.',
+          },
+        ],
+      },
+    ],
+  }
+  const { window, registrations, React } = await mountClient({ report })
+  const Panel = registrations.find((item) => item.registration.name === 'main').Component
+  const { host, root } = createHost(window, { height: '600px' })
+  await act(async () => {
+    root.render(React.createElement(Panel))
+  })
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 30))
+  })
+  // Next steps card renders loopPlans in Chinese.
+  assert.ok(host.querySelector('.sev-next-card'), 'next steps card renders')
+  assert.match(host.querySelector('.sev-next-card')?.textContent ?? '', /用户否定结果/)
+
+  // Charts collapse toggle hides/restores charts.
+  assert.ok(host.querySelector('.sev-charts'), 'charts start expanded')
+  const toggleCharts = [...host.querySelectorAll('.sev-charts-head .sev-chip')][0]
+  assert.ok(toggleCharts)
+  await act(async () => {
+    toggleCharts.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  })
+  assert.equal(host.querySelector('.sev-charts'), null, 'charts collapse on click')
+
+  // Hide provisional filter hides caveman-help (provisional: true).
+  assert.equal(host.querySelectorAll('.sev-card').length >= 2, true)
+  const hideProv = [...host.querySelectorAll('.sev-filterbar .sev-chip')].find((node) =>
+    (node.textContent || '').includes('隐藏临时分'),
+  )
+  assert.ok(hideProv)
+  await act(async () => {
+    hideProv.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  })
+  assert.equal(
+    [...host.querySelectorAll('.sev-card .sev-name')].some((node) => node.textContent === 'caveman-help'),
+    false,
+    'provisional skill filtered out',
+  )
+})
+
+test('primary board copy outputs compact markdown and evidence chips are localized', async () => {
+  const { window, registrations, React } = await mountClient()
+  const Panel = registrations.find((item) => item.registration.name === 'main').Component
+  const copied: string[] = []
+  window.document.execCommand = (command: string) => {
+    if (command === 'copy') copied.push(window.document.querySelector('textarea')?.value ?? '')
+    return true
+  }
+  const { host, root } = createHost(window, { height: '600px' })
+  await act(async () => {
+    root.render(React.createElement(Panel))
+  })
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 30))
+  })
+  // Edit impact chip uses localized Chinese verdict.
+  assert.match(host.textContent ?? '', /（提升）/)
+  assert.doesNotMatch(host.textContent ?? '', /\(improved\)/)
+
+  // Primary copy button emits Markdown, not raw JSON.
+  const copyBtn = [...host.querySelectorAll('.sev-head-actions .sev-btn')].find(
+    (node) => node.textContent === '复制给 agent',
+  )
+  assert.ok(copyBtn)
+  await act(async () => {
+    copyBtn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  })
+  assert.equal(copied.length, 1)
+  assert.match(copied[0], /^# 技能评测/)
+  assert.match(copied[0], /pdf-tools/)
+})
+
+test('settings presets mark unsaved changes and saving refreshes the board', async () => {
+  const { window, registrations, fetched, React } = await mountClient()
+  const Config = registrations.find((item) => item.registration.name === 'plugins.bundle.config').Component
+  const { host, root } = createHost(window)
+  await act(async () => {
+    root.render(React.createElement(Config, { view: 'page' }))
+  })
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 30))
+  })
+  const fastPreset = [...host.querySelectorAll('.sev-presets .sev-chip')].find((node) =>
+    (node.textContent || '').includes('快速迭代'),
+  )
+  assert.ok(fastPreset, 'fast iteration preset button exists')
+  await act(async () => {
+    fastPreset.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  })
+  assert.match(host.textContent ?? '', /有未保存修改/)
+  const beforeSave = fetched.length
+  const save = [...host.querySelectorAll('button')].find((node) => /保存|Save/.test(node.textContent ?? ''))
+  assert.ok(save)
+  await act(async () => {
+    save.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  })
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 40))
+  })
+  assert.ok(
+    fetched.slice(beforeSave).some((url) => url.startsWith('/skill-eval/data')),
+    'saving settings triggers board report reload',
+  )
+})

@@ -78,6 +78,17 @@ function skillIssuesMarkdown(skill: SkillData, t: Texts, lang: string): string {
       typeof stats.tokensPerLoad === 'number' ? ' · ≈' + stats.tokensPerLoad.toLocaleString() + ' ' + t.tokPerLoad : ''
     }`,
   )
+  if (skill.staticQuality && skill.staticQuality.path) {
+    lines.push(`- ${t.skillPath}: \`${mdInline(skill.staticQuality.path)}\``)
+  }
+  if (typeof skill.adviceBudget === 'number') {
+    lines.push(`- ${t.skillBudget}: ${skill.adviceBudget}`)
+  }
+  if (skill.exploration && skill.exploration.suggestion) {
+    lines.push(
+      `- ${t.skillExploration}: ${mdInline(skill.exploration.reason || '')} → \`${mdInline(skill.exploration.suggestion)}\``,
+    )
+  }
   lines.push('', `### ${t.skillIssuesHeading}`, '')
   if (advice.length === 0) {
     lines.push(`- ${t.noAdvice}`)
@@ -90,6 +101,7 @@ function skillIssuesMarkdown(skill: SkillData, t: Texts, lang: string): string {
       if (item.fix) lines.push(`  - ${t.issueFix}: ${mdInline(item.fix)}`)
     }
   }
+  lines.push('', `> ${t.skillReviewHint}`)
   return lines.join('\n') + '\n'
 }
 

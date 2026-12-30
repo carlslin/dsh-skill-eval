@@ -123,6 +123,8 @@ async function saveSettings(values: Record<string, unknown>): Promise<boolean> {
       data: { ...(state.data ?? {}), values: payload.values },
       savedAt: Date.now(),
     }))
+    // Re-score the board and turn strip with the newly saved configuration.
+    load()
     return true
   } catch (error) {
     settingsStore.set((state) => ({
@@ -157,6 +159,36 @@ function SettingsForm(props: { webOpen?: boolean }) {
   const values: Record<string, unknown> = draft ?? (data && data.values) ?? {}
   const groups = data && data.fields ? groupSettingsFields(data.fields, lang) : []
   const set = (key: string, value: unknown) => setDraft({ ...values, [key]: value })
+  const applyPreset = (patch: Record<string, unknown>) => setDraft({ ...values, ...patch })
+  const DEFAULT_PRESET: Record<string, unknown> = {
+    'weights.static': 30,
+    'weights.reliability': 25,
+    'weights.effectiveness': 30,
+    'weights.efficiency': 15,
+    'thresholds.excellent': 90,
+    'thresholds.good': 80,
+    'thresholds.pass': 70,
+    minSamples: 3,
+    adviceNoiseFloor: true,
+    redactCorrections: false,
+    promptHint: true,
+  }
+  const weightSum = ['static', 'reliability', 'effectiveness', 'efficiency'].reduce(
+    (total, key) => total + Math.max(0, Number(values['weights.' + key]) || 0),
+    0,
+  )
+  const weightPreviewText =
+    weightSum > 0
+      ? ['static', 'reliability', 'effectiveness', 'efficiency']
+          .map(
+            (key) =>
+              t.dims[key as keyof Texts['dims']] +
+              ' ' +
+              Math.round((Math.max(0, Number(values['weights.' + key]) || 0) / weightSum) * 100) +
+              '%',
+          )
+          .join(' · ')
+      : null
   const save = async () => {
     const submitted = values
     const ok = await saveSettings(submitted)
@@ -199,11 +231,44 @@ function SettingsForm(props: { webOpen?: boolean }) {
           ? 'Saved values apply immediately; the web config page exposes the same fields.'
           : 'Saved values apply immediately.',
     ),
+    h(
+      'div',
+      { className: 'sev-presets' },
+      h('span', { className: 'sev-muted' }, t.presetsLabel),
+      h(
+        'button',
+        { type: 'button', className: 'sev-chip', disabled: state.saving, onClick: () => applyPreset(DEFAULT_PRESET) },
+        t.presetDefault,
+      ),
+      h(
+        'button',
+        {
+          type: 'button',
+          className: 'sev-chip',
+          disabled: state.saving,
+          onClick: () => applyPreset({ minSamples: 2, adviceNoiseFloor: false }),
+        },
+        t.presetFast,
+      ),
+      h(
+        'button',
+        {
+          type: 'button',
+          className: 'sev-chip',
+          disabled: state.saving,
+          onClick: () => applyPreset({ redactCorrections: true, promptHint: false }),
+        },
+        t.presetPrivacy,
+      ),
+    ),
     groups.map((group) =>
       h(
         'div',
         { className: 'sev-settings-group', key: group.title },
         h('h4', null, group.title),
+        group.fields.some((field) => field.key === 'weights.static') && weightPreviewText
+          ? h('div', { className: 'sev-weight-preview' }, t.weightPreview + ': ' + weightPreviewText)
+          : null,
         group.fields.map((field) =>
           h(
             'div',
@@ -251,6 +316,7 @@ function SettingsForm(props: { webOpen?: boolean }) {
     h(
       'div',
       { className: 'sev-settings-footer' },
+      draft !== null ? h('div', { className: 'sev-unsaved' }, t.unsavedChanges) : null,
       state.savedAt
         ? h('div', { className: 'sev-settings-status', role: 'status', 'aria-live': 'polite' }, t.settingsSaved)
         : null,
@@ -262,6 +328,16 @@ function SettingsForm(props: { webOpen?: boolean }) {
           'button',
           { type: 'button', className: 'sev-btn', disabled: state.saving, onClick: save },
           state.saving ? t.settingsSaving : t.settingsSave,
+        ),
+        h(
+          'button',
+          {
+            type: 'button',
+            className: 'sev-btn sev-btn--ghost',
+            disabled: state.saving,
+            onClick: () => applyPreset(DEFAULT_PRESET),
+          },
+          t.resetDefaults,
         ),
         webOpen
           ? h(

@@ -7,10 +7,159 @@ function PanelIcon(props: { size?: number; active?: boolean }) {
   return h('span', { style: { display: 'inline-flex', opacity: active ? 1 : 0.72 } }, h(GaugeIcon, { size }))
 }
 
+function exportCsvFromReport(data: ReportData | null): void {
+  if (!data || !Array.isArray(data.skills)) return
+  const headers = ['skill', 'total', 'grade', 'static', 'reliability', 'effectiveness', 'efficiency', 'loads', 'closed']
+  const escapeCell = (value: unknown) => {
+    if (value === null || value === undefined) return ''
+    const text = String(value)
+    return /[",\n\r]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text
+  }
+  const rows = data.skills.map((skill) => {
+    const score = skill.score || {}
+    const dims = score.dimensions || {}
+    const stats = skill.stats || {}
+    return [
+      skill.skill,
+      score.total ?? '',
+      score.grade ?? '',
+      dims.static ?? '',
+      dims.reliability ?? '',
+      dims.effectiveness ?? '',
+      dims.efficiency ?? '',
+      stats.loads ?? 0,
+      stats.closed ?? 0,
+    ]
+      .map(escapeCell)
+      .join(',')
+  })
+  const csv = [headers.join(','), ...rows].join('\n') + '\n'
+  try {
+    if (typeof Blob === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') return
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
+    const link = document.createElement('a')
+    link.href = url
+    link.download = 'skill-eval-report.csv'
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+  } catch {
+    // download is best effort
+  }
+}
+
+function NextStepsCard(props: {
+  plans: NonNullable<ReportData['loopPlans']>
+  t: Texts
+  lang: string
+  onFocus: (skill: string) => void
+}) {
+  const { plans, t, lang, onFocus } = props
+  const items = (plans || []).filter((plan) => plan && !plan.empty && plan.skill).slice(0, 3)
+  if (items.length === 0) return null
+  return h(
+    'section',
+    { className: 'sev-next-card' },
+    h('div', { className: 'sev-next-head' }, h('b', null, t.nextStepsTitle), h('span', null, String(items.length))),
+    h(
+      'div',
+      { className: 'sev-next-list' },
+      items.map((plan) => {
+        const top = plan.chosen && plan.chosen[0] ? adviceView(plan.chosen[0], lang) : null
+        const score = plan.score || {}
+        return h(
+          'div',
+          { className: 'sev-next-row', key: String(plan.skill) },
+          h(
+            'div',
+            { className: 'sev-next-main' },
+            h(
+              'b',
+              null,
+              `${plan.skill} · ${fmt(score.total)} ${score.grade || '?'}` +
+                (plan.priority?.score != null ? ` · ${t.nextStepsPriority} ${fmt(plan.priority.score)}` : '') +
+                (plan.budget != null ? ` · ${t.nextStepsBudget} ${plan.budget}` : ''),
+            ),
+            top ? h('span', null, top.title) : null,
+          ),
+          h(
+            'button',
+            { type: 'button', className: 'sev-trace', onClick: () => onFocus(String(plan.skill)) },
+            t.nextStepsView,
+          ),
+        )
+      }),
+    ),
+  )
+}
+
+function ValidityDetails(props: { data: ReportData | null; t: Texts; lang: string }) {
+  const { data, t, lang } = props
+  const validity = data?.validity
+  const edits = (data?.edits || []).slice(0, 8)
+  if (!validity && edits.length === 0) return null
+  const canSay = lang === 'zh' && validity?.canSayZh ? validity.canSayZh : validity?.canSay || []
+  const cannotSay = lang === 'zh' && validity?.cannotSayZh ? validity.cannotSayZh : validity?.cannotSay || []
+  return h(
+    'details',
+    { className: 'sev-panel-details sev-card' },
+    h('summary', null, t.validityTitle),
+    h(
+      'div',
+      { className: 'sev-details-grid' },
+      canSay.length > 0
+        ? h(
+            'div',
+            { className: 'sev-details-block' },
+            h('b', null, t.canSayLabel),
+            h(
+              'ul',
+              null,
+              canSay.map((line, idx) => h('li', { key: String(idx) }, line)),
+            ),
+          )
+        : null,
+      cannotSay.length > 0
+        ? h(
+            'div',
+            { className: 'sev-details-block' },
+            h('b', null, t.cannotSayLabel),
+            h(
+              'ul',
+              null,
+              cannotSay.map((line, idx) => h('li', { key: String(idx) }, line)),
+            ),
+          )
+        : null,
+      edits.length > 0
+        ? h(
+            'div',
+            { className: 'sev-details-block' },
+            h('b', null, t.ledgerLabel),
+            h(
+              'ul',
+              null,
+              edits.map((edit, idx) =>
+                h(
+                  'li',
+                  { key: String(edit.at || idx) + '-' + idx },
+                  `[${edit.verdict || '?'}] ${edit.skill || ''} · ${edit.dimension || 'static'}` +
+                    (edit.hypothesis ? ` — ${String(edit.hypothesis).slice(0, 60)}` : ''),
+                ),
+              ),
+            ),
+          )
+        : null,
+    ),
+  )
+}
+
 function BoardPanel() {
   const state = useStore()
   const { lang, t } = useLang()
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const copyJsonTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const mounted = useRef(true)
   const [configOpen, setConfigOpen] = useState(false)
   useEffect(() => {
@@ -18,6 +167,7 @@ function BoardPanel() {
     return () => {
       mounted.current = false
       if (copyTimer.current) clearTimeout(copyTimer.current)
+      if (copyJsonTimer.current) clearTimeout(copyJsonTimer.current)
     }
   }, [])
   // Escape closes the in-panel settings dialog; the web config page stays as a
@@ -38,17 +188,36 @@ function BoardPanel() {
   const data = state.data
   const skills = (data && data.skills) || []
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
-  const [query, setQuery] = useState('')
-  const [onlyActionable, setOnlyActionable] = useState(false)
+  const [copyJsonState, setCopyJsonState] = useState<'idle' | 'copied' | 'failed'>('idle')
+  const query = state.query || ''
+  const onlyActionable = state.onlyActionable === true
+  const hideProvisional = state.hideProvisional === true
+  const sortBy: SortBy = state.sortBy || 'default'
+  const modelFilter = state.modelFilter || ''
+  const timeRange: TimeRange = state.timeRange || 'all'
+  const chartsCollapsed = state.chartsCollapsed === true
   const copy = async () => {
-    // Before the first load there is nothing to hand over; copying "{}" and
-    // reporting success is worse than a disabled button.
+    // Before the first load there is nothing to hand over; copying empty text
+    // and reporting success is worse than a disabled button.
     if (!data) return
-    const ok = await copyText(JSON.stringify(data, null, 2))
+    const ok = await copyText(buildMarkdown(data, lang))
     if (!mounted.current) return
     setCopyState(ok ? 'copied' : 'failed')
     if (copyTimer.current) clearTimeout(copyTimer.current)
     copyTimer.current = setTimeout(() => setCopyState('idle'), 1600)
+  }
+  const copyJson = async () => {
+    if (!data) return
+    const ok = await copyText(JSON.stringify(data, null, 2))
+    if (!mounted.current) return
+    setCopyJsonState(ok ? 'copied' : 'failed')
+    if (copyJsonTimer.current) clearTimeout(copyJsonTimer.current)
+    copyJsonTimer.current = setTimeout(() => setCopyJsonState('idle'), 1600)
+  }
+  const setRange = (next: TimeRange) => {
+    if (next === timeRange) return
+    store.set((current) => ({ ...current, timeRange: next }))
+    load()
   }
   // The dialog declares aria-modal, so Tab must not walk into the board behind it.
   const trapFocus = (event: import('react').KeyboardEvent<HTMLElement>) => {
@@ -76,15 +245,30 @@ function BoardPanel() {
   const loads = skills.reduce((total, entry) => total + (entry.stats?.loads || 0), 0)
   const scored = skills.map((entry) => entry.score?.total).filter(isNum)
   const average = scored.length > 0 ? scored.reduce((a, b) => a + b, 0) / scored.length : null
+  const allModels = [
+    ...new Set(skills.flatMap((entry) => Object.keys((entry.stats && entry.stats.models) || {}))),
+  ].sort()
   const needle = query.trim().toLowerCase()
-  const visibleSkills = skills.filter(
-    (entry) =>
-      (!onlyActionable || hasFix(entry)) &&
-      (needle.length === 0 ||
-        String(entry.skill ?? '')
-          .toLowerCase()
-          .includes(needle)),
-  )
+  const visibleSkills = skills
+    .filter(
+      (entry) =>
+        (!onlyActionable || hasFix(entry)) &&
+        (!hideProvisional || !(entry.score && entry.score.provisional)) &&
+        (!modelFilter || Boolean(entry.stats && entry.stats.models && modelFilter in entry.stats.models)) &&
+        (needle.length === 0 ||
+          String(entry.skill ?? '')
+            .toLowerCase()
+            .includes(needle)),
+    )
+    .slice()
+    .sort((a, b) => {
+      if (sortBy === 'default') return 0
+      if (sortBy === 'score-desc') return (b.score?.total ?? -1) - (a.score?.total ?? -1)
+      if (sortBy === 'loads-desc') return (b.stats?.loads ?? 0) - (a.stats?.loads ?? 0)
+      if (sortBy === 'recent') return (b.lastAt ?? 0) - (a.lastAt ?? 0)
+      if (sortBy === 'tokens-desc') return (b.stats?.tokensPerLoad ?? 0) - (a.stats?.tokensPerLoad ?? 0)
+      return (a.score?.total ?? 101) - (b.score?.total ?? 101)
+    })
   const updated =
     data && data.generatedAt && Number.isFinite(Date.parse(data.generatedAt))
       ? new Date(data.generatedAt).toLocaleTimeString()
@@ -170,22 +354,71 @@ function BoardPanel() {
             copyState === 'copied' ? t.copied : copyState === 'failed' ? t.copyFailed : t.copy,
           ),
         ),
+        h(
+          'button',
+          { type: 'button', className: 'sev-btn sev-btn--ghost', onClick: copyJson, disabled: !data },
+          h(
+            'span',
+            { role: 'status', 'aria-live': 'polite' },
+            copyJsonState === 'copied' ? t.copied : copyJsonState === 'failed' ? t.copyFailed : t.copyJson,
+          ),
+        ),
+        h(
+          'button',
+          {
+            type: 'button',
+            className: 'sev-btn sev-btn--ghost',
+            onClick: () => exportCsvFromReport(data),
+            disabled: !data || skills.length === 0,
+          },
+          t.exportCsv,
+        ),
       ),
     ),
-    h(
-      'div',
-      { className: 'sev-kpis' },
-      [
-        [t.kpiSkills, skills.length],
-        [t.kpiLoads, loads],
-        [t.kpiFixable, fixable],
-        [t.kpiAvg, average === null ? '—' : fmt(average)],
-      ].map(([label, value]) =>
-        h('div', { className: 'sev-kpi', key: label }, h('b', null, String(value)), h('span', null, label)),
-      ),
-    ),
+    state.view !== 'steps'
+      ? h(
+          'div',
+          { className: 'sev-kpis' },
+          [
+            [t.kpiSkills, skills.length],
+            [t.kpiLoads, loads],
+            [t.kpiFixable, fixable],
+            [t.kpiAvg, average === null ? '—' : fmt(average)],
+          ].map(([label, value]) =>
+            h('div', { className: 'sev-kpi', key: label }, h('b', null, String(value)), h('span', null, label)),
+          ),
+        )
+      : null,
     state.loading && !data ? h('div', { className: 'sev-empty' }, t.loading) : null,
-    state.view === 'skills' && data ? h(SkillsCharts, { data, skills, t }) : null,
+    state.view === 'skills' && data && (data.loopPlans || []).length > 0
+      ? h(NextStepsCard, {
+          plans: data.loopPlans || [],
+          t,
+          lang,
+          onFocus: (name) => store.set((current) => ({ ...current, query: name, onlyActionable: false })),
+        })
+      : null,
+    state.view === 'skills' && data
+      ? h(
+          Fragment,
+          null,
+          h(
+            'div',
+            { className: 'sev-charts-head' },
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'sev-chip',
+                'aria-expanded': !chartsCollapsed,
+                onClick: () => store.set((current) => ({ ...current, chartsCollapsed: !current.chartsCollapsed })),
+              },
+              chartsCollapsed ? t.showCharts : t.hideCharts,
+            ),
+          ),
+          chartsCollapsed ? null : h(SkillsCharts, { data, skills, t }),
+        )
+      : null,
     data && !data.scoring
       ? h('div', { className: 'sev-stale' }, h('b', null, t.staleTitle), h('span', null, t.staleHint))
       : null,
@@ -204,15 +437,72 @@ function BoardPanel() {
             value: query,
             placeholder: t.searchPlaceholder,
             'aria-label': t.searchPlaceholder,
-            onChange: (event) => setQuery(event.target.value),
+            onChange: (event) => {
+              const value = event.target.value
+              store.set((current) => ({ ...current, query: value }))
+            },
           }),
+          h(
+            'select',
+            {
+              className: 'sev-select',
+              'aria-label': t.sortLabel,
+              value: sortBy,
+              onChange: (event: import('react').ChangeEvent<HTMLSelectElement>) => {
+                const value = event.target.value as SortBy
+                store.set((current) => ({ ...current, sortBy: value }))
+              },
+            },
+            (['default', 'score-asc', 'score-desc', 'loads-desc', 'recent', 'tokens-desc'] as SortBy[]).map((key) =>
+              h('option', { key, value: key }, t.sortOptions[key]),
+            ),
+          ),
+          allModels.length >= 2
+            ? h(
+                'select',
+                {
+                  className: 'sev-select',
+                  'aria-label': t.modelAll,
+                  value: modelFilter,
+                  onChange: (event: import('react').ChangeEvent<HTMLSelectElement>) => {
+                    const value = event.target.value
+                    store.set((current) => ({ ...current, modelFilter: value }))
+                  },
+                },
+                h('option', { value: '' }, t.modelAll),
+                allModels.map((model) => h('option', { key: model, value: model }, model)),
+              )
+            : null,
+          (['all', '7d', '30d'] as TimeRange[]).map((range) =>
+            h(
+              'button',
+              {
+                key: range,
+                type: 'button',
+                className: 'sev-chip' + (timeRange === range ? ' sev-chip--on' : ''),
+                'aria-pressed': timeRange === range,
+                onClick: () => setRange(range),
+              },
+              t.timeRanges[range],
+            ),
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'sev-chip' + (hideProvisional ? ' sev-chip--on' : ''),
+              'aria-pressed': hideProvisional,
+              onClick: () => store.set((current) => ({ ...current, hideProvisional: !current.hideProvisional })),
+            },
+            t.hideProvisional,
+          ),
           h(
             'button',
             {
               type: 'button',
               className: 'sev-chip' + (onlyActionable ? ' sev-chip--on' : ''),
               'aria-pressed': onlyActionable,
-              onClick: () => setOnlyActionable((value) => !value),
+              onClick: () => store.set((current) => ({ ...current, onlyActionable: !current.onlyActionable })),
             },
             t.onlyActionable + ' (' + fixable + ')',
           ),
@@ -222,28 +512,53 @@ function BoardPanel() {
       'div',
       { role: 'tabpanel', id: 'sev-board-view', 'aria-labelledby': 'sev-board-tab-' + state.view },
       state.view === 'skills'
-        ? !state.loading && !state.error && skills.length === 0
-          ? h('div', { className: 'sev-empty' }, t.empty)
-          : visibleSkills.length === 0
-            ? h('div', { className: 'sev-empty' }, t.noMatch)
-            : visibleSkills.map((skill) =>
-                h(SkillCard, {
-                  key: skill.skill,
-                  skill,
-                  t,
-                  lang,
-                  onTrace: (name) => store.set((current) => ({ ...current, view: 'steps', stepFilter: name })),
-                }),
-              )
+        ? h(
+            Fragment,
+            null,
+            !state.loading && !state.error && skills.length === 0
+              ? h('div', { className: 'sev-empty' }, t.empty)
+              : visibleSkills.length === 0
+                ? h('div', { className: 'sev-empty' }, t.noMatch)
+                : visibleSkills.map((skill) =>
+                    h(SkillCard, {
+                      key: skill.skill,
+                      skill,
+                      t,
+                      lang,
+                      onTrace: (name) =>
+                        store.set((current) => ({
+                          ...current,
+                          view: 'steps',
+                          stepFilter: name,
+                          stepSessionFilter: '',
+                        })),
+                    }),
+                  ),
+            h(ValidityDetails, { data, t, lang }),
+          )
         : state.view === 'steps'
           ? h(StepsView, {
               data,
               t,
               filter: state.stepFilter || '',
+              onlyIssues: state.stepOnlyIssues === true,
+              sessionFilter: state.stepSessionFilter || '',
               onFilter: (name) => store.set((current) => ({ ...current, stepFilter: name })),
+              onToggleIssues: () => store.set((current) => ({ ...current, stepOnlyIssues: !current.stepOnlyIssues })),
+              onClearSession: () => store.set((current) => ({ ...current, stepSessionFilter: '' })),
             })
           : state.view === 'runs'
-            ? h(RunsView, { data, t })
+            ? h(RunsView, {
+                data,
+                t,
+                onSelectSession: (sessionId) =>
+                  store.set((current) => ({
+                    ...current,
+                    view: 'steps',
+                    stepFilter: '',
+                    stepSessionFilter: sessionId,
+                  })),
+              })
             : state.view === 'mcp'
               ? h(McpView, { data, t, lang })
               : h(DevView, { data, t }),
@@ -307,7 +622,7 @@ const PANEL_STYLES = [
   '.sev-kpi{display:flex;flex-direction:column;gap:2px;padding:10px 12px;border:1px solid var(--dsw-alias-border-l1, #e4e4e7);border-radius:10px;background:var(--dsw-alias-bg-layer-2, #f4f4f5)}',
   '.sev-kpi b{font-size:18px;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-primary, #18181b)}',
   '.sev-kpi span{font-size:11px;color:var(--dsw-alias-label-secondary, #71717a)}',
-  '.sev-filterbar{display:flex;align-items:center;gap:10px}',
+  '.sev-filterbar{display:flex;align-items:center;flex-wrap:wrap;gap:8px}',
   '.sev-search{flex:1;min-width:0;padding:6px 10px;border:1px solid var(--dsw-alias-border-l1, #e4e4e7);border-radius:8px;background:var(--dsw-alias-bg-layer-1, #fff);color:inherit;font:inherit}',
   '.sev-search:focus-visible{outline:2px solid var(--dsw-alias-brand-primary, #4d6bfe);outline-offset:1px}',
   '.sev-chip{padding:6px 10px;border:1px solid var(--dsw-alias-border-l1, #e4e4e7);border-radius:999px;background:transparent;color:var(--dsw-alias-label-secondary, #71717a);font:inherit;cursor:pointer;white-space:nowrap}',
@@ -350,7 +665,7 @@ function evidenceChips(skill: SkillData, t: Texts): Array<{ key: string; label: 
     chips.push({
       key: 'feedback',
       label: t.feedback + ' +' + (stats.feedback?.positive || 0) + '/-' + (stats.feedback?.negative || 0),
-      title: 'explicit message feedback (DSH feedback/message-put)',
+      title: t.evidenceTips.feedback,
     })
   }
   const o = stats.outcomes
@@ -364,28 +679,32 @@ function evidenceChips(skill: SkillData, t: Texts): Array<{ key: string; label: 
     chips.push({
       key: 'outcomes',
       label: t.outcomes + ' ' + produced,
-      title: 'deliverables, workspace changes, settled jobs, completed tasks, workflow runs',
+      title: t.evidenceTips.outcomes,
     })
   }
   if ((stats.approvals?.asked || 0) > 0 || (stats.approvals?.rejected || 0) > 0) {
     chips.push({
       key: 'approvals',
       label: t.approvals + ' ' + (stats.approvals?.rejected || 0) + '/' + (stats.approvals?.decided || 0),
-      title: 'rejected / decided approvals inside the window',
+      title: t.evidenceTips.approvals,
     })
   }
   if ((stats.compactions || 0) > 0) {
-    chips.push({ key: 'compactions', label: t.compactions + ' ' + stats.compactions, title: 'context compactions' })
+    chips.push({
+      key: 'compactions',
+      label: t.compactions + ' ' + stats.compactions,
+      title: t.evidenceTips.compactions,
+    })
   }
   const modelKeys = Object.keys(stats.models || {})
   if (modelKeys.length > 0)
-    chips.push({ key: 'model', label: t.model + ' ' + modelKeys[0], title: 'model(s) observed' })
+    chips.push({ key: 'model', label: t.model + ' ' + modelKeys[0], title: t.evidenceTips.model })
   const security = skill.security
   if (security && (security.critical || security.warning)) {
     chips.push({
       key: 'security',
       label: t.security + ' ' + ((security.critical ?? 0) + (security.warning ?? 0)),
-      title: 'lexical security scan findings (critical/warning)',
+      title: t.evidenceTips.security,
     })
   }
   const impact = skill.editImpact
@@ -393,17 +712,17 @@ function evidenceChips(skill: SkillData, t: Texts): Array<{ key: string; label: 
     const deltaValue = typeof impact.delta === 'number' ? impact.delta : null
     const delta = deltaValue === null ? '—' : (deltaValue > 0 ? '+' : '') + fmt(deltaValue)
     const verdict = !impact.significant
-      ? ' (not significant)'
+      ? t.evidenceNotSig
       : impact.direction === 'improved'
-        ? ' (improved)'
+        ? t.evidenceImproved
         : impact.direction === 'regressed'
-          ? ' (regressed)'
+          ? t.evidenceRegressed
           : ''
     chips.push({
       key: 'edit',
       label:
         t.editImpact + ' ' + fmt(impact.before?.score) + '→' + fmt(impact.after?.score) + ' (' + delta + ')' + verdict,
-      title: impact.hypothesis || impact.dimension || 'latest reviewed edit',
+      title: impact.hypothesis || impact.dimension || t.evidenceTips.edit,
     })
   }
   return chips
@@ -519,11 +838,108 @@ const SkillCard = memo(function SkillCard(props: {
           }),
         )
       : h('div', { className: 'sev-meta' }, t.noAdvice),
+    (() => {
+      const moreAdvice = (skill.advice || []).slice(3)
+      const failedChecks = (skill.staticQuality?.checks || []).filter(
+        (check) => !check.skipped && (check.fraction ?? 0) < 1,
+      )
+      const editHistory = skill.editHistory || []
+      const breakdown = (skill.modelBreakdown || []).filter(Boolean)
+      const hasDetails =
+        moreAdvice.length > 0 || failedChecks.length > 0 || editHistory.length > 0 || breakdown.length > 1
+      if (!hasDetails) return null
+      return h(
+        'details',
+        { className: 'sev-card-details' },
+        h('summary', null, t.detailsMore),
+        h(
+          'div',
+          { className: 'sev-details-grid' },
+          failedChecks.length > 0
+            ? h(
+                'div',
+                { className: 'sev-details-block' },
+                h('b', null, t.staticChecksLabel),
+                h(
+                  'ul',
+                  null,
+                  failedChecks.map((check) =>
+                    h(
+                      'li',
+                      { key: String(check.id) },
+                      `${check.label || check.id} (${fmt(check.points)}/${fmt(check.weight, 0)})`,
+                    ),
+                  ),
+                ),
+              )
+            : null,
+          editHistory.length > 0
+            ? h(
+                'div',
+                { className: 'sev-details-block' },
+                h('b', null, t.editHistoryLabel),
+                h(
+                  'ul',
+                  null,
+                  editHistory.map((point, index) => {
+                    const d = typeof point.delta === 'number' ? (point.delta > 0 ? '+' : '') + fmt(point.delta) : '—'
+                    return h(
+                      'li',
+                      { key: String(point.at || index) },
+                      `${fmt(point.before?.score)} (${point.before?.loads || 0}) → ${fmt(point.after?.score)} (${point.after?.loads || 0}) Δ ${d}` +
+                        (point.dimension ? ` · ${point.dimension}` : ''),
+                    )
+                  }),
+                ),
+              )
+            : null,
+          breakdown.length > 1
+            ? h(
+                'div',
+                { className: 'sev-details-block' },
+                h('b', null, t.modelBreakdownLabel),
+                h(
+                  'ul',
+                  null,
+                  breakdown.map((row) =>
+                    h(
+                      'li',
+                      { key: String(row.model) },
+                      `${row.model}: ${fmt(row.score)} ${row.grade || '?'} · ${row.loads || 0} ${t.loads} · ${t.err} ${pct(row.errRate)}`,
+                    ),
+                  ),
+                ),
+              )
+            : null,
+          moreAdvice.length > 0
+            ? h(
+                'div',
+                { className: 'sev-details-block' },
+                h('b', null, t.moreAdviceLabel),
+                h(
+                  'ul',
+                  null,
+                  moreAdvice.map((raw, index) => {
+                    const item = adviceView(raw, lang)
+                    return h('li', { key: item.id || String(index) }, `[${item.severity}] ${item.title}`)
+                  }),
+                ),
+              )
+            : null,
+        ),
+      )
+    })(),
   )
 })
 
-function DataTable(props: { head: string[]; rows: ReactNode[][]; empty: string; variant?: string }) {
-  const { head, rows, empty, variant } = props
+function DataTable(props: {
+  head: string[]
+  rows: ReactNode[][]
+  empty: string
+  variant?: string
+  onRowClick?: (index: number) => void
+}) {
+  const { head, rows, empty, variant, onRowClick } = props
   if (rows.length === 0) return h('div', { className: 'sev-empty' }, empty)
   return h(
     'div',
@@ -536,7 +952,11 @@ function DataTable(props: { head: string[]; rows: ReactNode[][]; empty: string; 
     rows.map((cells, index) =>
       h(
         'div',
-        { className: 'sev-tr', key: String(index) },
+        {
+          className: 'sev-tr' + (onRowClick ? ' sev-tr--click' : ''),
+          key: String(index),
+          onClick: onRowClick ? () => onRowClick(index) : undefined,
+        },
         cells.map((cell, cellIndex) =>
           h('span', { key: String(cellIndex), className: cellIndex === 0 ? 'sev-strong' : undefined }, cell),
         ),
@@ -545,9 +965,9 @@ function DataTable(props: { head: string[]; rows: ReactNode[][]; empty: string; 
   )
 }
 
-function RunsView(props: { data: ReportData | null; t: Texts }) {
+function RunsView(props: { data: ReportData | null; t: Texts; onSelectSession?: (sessionId: string) => void }) {
   const t = props.t
-  const runs = props.data && Array.isArray(props.data.runs) ? props.data.runs : []
+  const runs = (props.data && Array.isArray(props.data.runs) ? props.data.runs : []).slice(0, 12)
   return h(
     Fragment,
     null,
@@ -555,22 +975,26 @@ function RunsView(props: { data: ReportData | null; t: Texts }) {
     h(DataTable, {
       head: t.runsHead,
       empty: t.emptyRuns,
-      rows: runs
-        .slice(0, 12)
-        .map((run) => [
-          String(run.sessionId || '').slice(-8),
-          h(
-            'b',
-            { style: { color: scoreColor(run.score && run.score.total) } },
-            fmt(run.score && run.score.total) +
-              ' ' +
-              ((run.score && run.score.grade) || '') +
-              (run.score && run.score.ci ? '  [' + fmt(run.score.ci.low) + '–' + fmt(run.score.ci.high) + ']' : ''),
-          ),
-          String(run.loads || 0),
-          String(run.toolCalls || 0),
-          String(run.errors || 0),
-        ]),
+      onRowClick: props.onSelectSession
+        ? (index) => {
+            const sessionId = runs[index]?.sessionId
+            if (sessionId && props.onSelectSession) props.onSelectSession(String(sessionId))
+          }
+        : undefined,
+      rows: runs.map((run) => [
+        String(run.sessionId || '').slice(-8),
+        h(
+          'b',
+          { style: { color: scoreColor(run.score && run.score.total) } },
+          fmt(run.score && run.score.total) +
+            ' ' +
+            ((run.score && run.score.grade) || '') +
+            (run.score && run.score.ci ? '  [' + fmt(run.score.ci.low) + '–' + fmt(run.score.ci.high) + ']' : ''),
+        ),
+        String(run.loads || 0),
+        String(run.toolCalls || 0),
+        String(run.errors || 0),
+      ]),
     }),
   )
 }

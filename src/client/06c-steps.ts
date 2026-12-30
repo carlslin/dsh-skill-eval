@@ -46,7 +46,7 @@ function StepRow(props: { step: StepData; previous?: StepData; t: Texts; onFilte
         'div',
         { className: 'sev-step-title' },
         `${t.stepStep} ${step.step ?? '?'} · ${meta.join(' · ')}`,
-        delta !== null
+        delta !== null && Math.abs(delta) >= 0.05
           ? h(
               'span',
               { className: 'sev-step-delta sev-step-delta--' + stepDeltaTone(delta) },
@@ -132,9 +132,20 @@ function stepFilterEmpty(filter: string, data: ReportData | null, t: Texts): str
   return (known ? t.stepNoFilterKnown : t.stepNoFilter).replace('{skill}', filter)
 }
 
-function StepsView(props: { data: ReportData | null; t: Texts; filter: string; onFilter: (skill: string) => void }) {
+function StepsView(props: {
+  data: ReportData | null
+  t: Texts
+  filter: string
+  onlyIssues?: boolean
+  sessionFilter?: string
+  onFilter: (skill: string) => void
+  onToggleIssues?: () => void
+  onClearSession?: () => void
+}) {
   const { data, t } = props
   const filter = props.filter || ''
+  const onlyIssues = props.onlyIssues === true
+  const sessionFilter = props.sessionFilter || ''
   const allTurns = data && Array.isArray(data.stepTurns) ? data.stepTurns : []
   const stepKey = (step: StepData) => `${step.sessionId}#${step.turn}#${step.step}#${step.at}`
   // Prefer steps carried by the displayed turns so a tighter `data.steps`
@@ -158,7 +169,14 @@ function StepsView(props: { data: ReportData | null; t: Texts; filter: string; o
     .sort((a, b) => (a.at ?? 0) - (b.at ?? 0))
   const filterSkills = [...new Set(allSteps.flatMap((step) => step.skills || []))].sort()
   const chips = filter && !filterSkills.includes(filter) ? [...filterSkills, filter].sort() : filterSkills
-  const steps = filter ? allSteps.filter((step) => (step.skills || []).includes(filter)) : allSteps
+  const isInteresting = (step: StepData) =>
+    (step.errors ?? 0) > 0 || (step.loopErrors ?? 0) > 0 || (step.skills && step.skills.length > 0)
+  const steps = allSteps.filter(
+    (step) =>
+      (!filter || (step.skills || []).includes(filter)) &&
+      (!sessionFilter || step.sessionId === sessionFilter) &&
+      (!onlyIssues || isInteresting(step)),
+  )
   const visibleKeys = new Set(steps.map(stepKey))
   const turns = allTurns
     .map((turn): StepTurnData => ({
@@ -202,6 +220,29 @@ function StepsView(props: { data: ReportData | null; t: Texts; filter: string; o
         skill,
       ),
     ),
+    props.onToggleIssues
+      ? h(
+          'button',
+          {
+            type: 'button',
+            className: 'sev-chip' + (onlyIssues ? ' sev-chip--on' : ''),
+            'aria-pressed': onlyIssues,
+            onClick: props.onToggleIssues,
+          },
+          t.stepOnlyIssues,
+        )
+      : null,
+    sessionFilter && props.onClearSession
+      ? h(
+          'button',
+          {
+            type: 'button',
+            className: 'sev-chip sev-chip--on',
+            onClick: props.onClearSession,
+          },
+          t.stepSessionClear + ' (' + sessionFilter.slice(-8) + ')',
+        )
+      : null,
   )
   if (!hasTrajectory) {
     return h('div', { className: 'sev-steps' }, h('div', { className: 'sev-empty' }, t.stepNoData))

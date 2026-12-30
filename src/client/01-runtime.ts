@@ -36,6 +36,15 @@ const store = createStore<AppState>({
   error: null,
   data: null,
   fetchedAt: 0,
+  query: '',
+  onlyActionable: false,
+  hideProvisional: false,
+  sortBy: 'default',
+  modelFilter: '',
+  timeRange: 'all',
+  chartsCollapsed: false,
+  stepOnlyIssues: false,
+  stepSessionFilter: '',
 })
 const useStore = () => useSyncExternalStore(store.subscribe, store.get, store.get)
 

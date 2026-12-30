@@ -155,15 +155,25 @@ function TurnSkillCardBody(props: TurnSlotProps) {
           return h(
             'div',
             { className: 'sev-turn-advice', key: 'advice-' + skill },
-            h('b', null, skill),
+            h(
+              'div',
+              { className: 'sev-turn-advice-head' },
+              h('b', null, skill),
+              entry ? h(CopySkillIssuesButton, { skill: entry, t, lang }) : null,
+            ),
             advice.length === 0
               ? h('span', null, t.noTurnAdvice)
               : advice.map((raw, index) => {
                   const item = adviceView(raw, lang)
                   return h(
-                    'span',
-                    { key: item.id || String(index) },
-                    (item.severity === 'critical' ? '🛑 ' : item.severity === 'warning' ? '⚠️ ' : 'ℹ️ ') + item.title,
+                    'div',
+                    { className: 'sev-turn-advice-item', key: item.id || String(index) },
+                    h(
+                      'span',
+                      null,
+                      (item.severity === 'critical' ? '🛑 ' : item.severity === 'warning' ? '⚠️ ' : 'ℹ️ ') + item.title,
+                    ),
+                    item.fix ? h('em', null, '↳ ' + item.fix) : null,
                   )
                 }),
             history.length > 0
@@ -226,4 +236,7 @@ const TURN_STYLES = [
   '.sev-turn-advice{display:grid;gap:3px;margin:6px 0 0;padding:6px 9px;border-left:2px solid var(--dsw-alias-border-l2, #d4d4d8);border-radius:0 8px 8px 0;background:var(--dsw-alias-bg-layer-2, #f4f4f5)}',
   '.sev-turn-advice + .sev-turn-advice{margin-top:8px}',
   '.sev-turn-advice b{display:block;margin-bottom:2px;color:var(--dsw-alias-label-primary, #18181b)}',
+  '.sev-turn-advice-head{display:flex;align-items:center;justify-content:space-between;gap:8px}',
+  '.sev-turn-advice-item{display:grid;gap:1px}',
+  '.sev-turn-advice-item em{font-style:normal;font-size:10.5px;color:var(--dsw-alias-label-secondary, #52525b);padding-left:14px}',
 ].join('\n')
