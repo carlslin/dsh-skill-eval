@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.29.0 — Swiss-grid UI/UX redesign & readability overhaul
+
+- **Content-first Swiss-grid layout.** Re-architected the board panel around a
+  strict 4px spacing scale and clear radius hierarchy (`10px` surfaces / `6px`
+  controls / `4px` micro-badges) so skills appear above the fold on desktop.
+  Replaced floating pill tabs with full-width underline tabs, merged KPI boxes
+  into one hairline-divided 4-cell metric ribbon, arranged `NextStepsCard` into
+  a 3-column horizontal triage strip (`1fr` on `<=960px`), moved charts into a
+  compact 4-up strip with dashed gridlines and hover `<title>` tooltips, and
+  flattened the filter toolbar inline.
+- **Zero-nesting `SkillCard` & subviews.** Switched dimension bars to a
+  4-column inline strip (label + value over `4px` track bar), added structured
+  telemetry stats with warning/error emphasis, semantic tone badges on evidence
+  chips, and hairline-divided advice rows with crisp severity badges (`严重` /
+  `警告` / `提示` / `Critical` / `Warn` / `Info`) replacing raw emoji prefixes.
+  Aligned `StepsView`, `RunsView`, `McpView`, `DevView`, `TurnSkillCard`, and
+  the standalone HTML board/config pages (`renderHtml`, `renderConfigHtml`) to
+  the same light/dark visual system.
+- **Icons, skeleton state & settings polish.** Added inline `1.75px`-stroke SVG
+  icons across header actions, search input, card actions, and dialog close
+  buttons. Replaced the plain loading text with an accessible `aria-busy="true"`
+  skeleton loader respecting `prefers-reduced-motion`. Deduplicated the inner
+  heading inside the settings modal, aligned numeric inputs with `border-box`
+  sizing, and eliminated sticky-footer scroll bleed.
+- **CSS isolation & E2E fix.** Deduplicated `.sev-card`, `.sev-card-head`,
+  `.sev-grade`, and `.sev-turn` rules, scoped `.sev-evidence .sev-chip` apart
+  from interactive `.sev-filterbar .sev-chip` controls, and included the live
+  E2E probe YAML frontmatter fix (`1de66bc`).
+- Tests: **422 passing**.
+
 ## 1.28.0 — board UX, accuracy fixes and workflow automation
 
 - **Accuracy & scoring consistency.** Trigger audit precision now counts wrong
