@@ -14,7 +14,7 @@
  * reported as SKIP (exit 0) unless --require-credential was passed (exit 2).
  */
 import { spawn } from 'node:child_process'
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -189,11 +189,18 @@ async function main() {
       return exitCode
     }
 
+    const skillsDir = path.join(await realpath(workdir), '.agents', 'skills')
+    const skillsPatch = path.join(workdir, 'e2e-skills.patch.yml')
+    await writeFile(
+      skillsPatch,
+      `- id: skill-filesystem\n  config:\n    customSkillDirs:\n      - ${JSON.stringify(skillsDir)}\n`,
+      'utf8',
+    )
     const prompt =
       'You must first call the skill tool with name "' +
       E2E_SKILL +
       '" and follow the loaded instructions. Then reply with the exact marker the skill contains. Do not call any other tool.'
-    const turn = await run('dsh', [options.profile, '--json', prompt], {
+    const turn = await run('dsh', [options.profile, '--patch', skillsPatch, '--json', prompt], {
       cwd: workdir,
       env: { DSH_PROFILE: options.profile, DSH_HOME: dshHome },
       timeoutMs: options.timeoutMs,

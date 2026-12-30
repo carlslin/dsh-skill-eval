@@ -43,6 +43,14 @@ test('the e2e probe skill carries a valid name, description and marker', () => {
   assert.match(markdown, new RegExp(MARKER))
 })
 
+test('the e2e probe skill description is valid unquoted YAML', () => {
+  const markdown = buildSkillMarkdown(MARKER)
+  const descLine = markdown.split('\n').find((line) => line.startsWith('description: '))
+  assert.ok(descLine, 'description frontmatter line missing')
+  const value = descLine.slice('description: '.length)
+  assert.equal(value.includes(': '), false, `unquoted description contains ": " which breaks YAML: ${value}`)
+})
+
 test('verifyTelemetry passes on a settled skill turn and skips optional evidence', () => {
   const result = verifyTelemetry(events(), { marker: MARKER, replyText: 'answer ' + MARKER })
   assert.equal(result.pass, true)
@@ -62,6 +70,25 @@ test('verifyTelemetry fails when the skill never loaded', () => {
   const result = verifyTelemetry([], { marker: MARKER, replyText: '' })
   assert.equal(result.pass, false)
   assert.equal(result.counts.FAIL > 0, true)
+})
+
+test('verifyTelemetry surfaces the recorded error message on failed loads', () => {
+  const result = verifyTelemetry(
+    [
+      {
+        t: 'skill',
+        at: 1,
+        skill: E2E_SKILL,
+        ok: false,
+        error: 'skill "e2e-probe" is unknown or no longer available',
+        windowId: 's:1',
+      },
+    ],
+    { marker: MARKER, replyText: '' },
+  )
+  const row = result.rows.find((item) => item.id === 'no-load-error')
+  assert.equal(row?.status, 'FAIL')
+  assert.match(row?.detail ?? '', /unknown or no longer available/)
 })
 
 test('verifyReport requires the skill entry, stats and edit baseline field', () => {

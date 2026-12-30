@@ -27,7 +27,7 @@ export function summarize(rows: readonly CheckRow[]): Record<CheckStatus, number
 export function buildSkillMarkdown(marker: string, skill = E2E_SKILL): string {
   return `---
 name: ${skill}
-description: Use when the user asks to verify the skill-eval end-to-end probe. Trigger phrase: ${skill}.
+description: Use when the user asks to verify the skill-eval end-to-end probe (${skill}).
 ---
 
 # E2E probe
@@ -155,10 +155,15 @@ export function verifyTelemetry(
         ? 'the model repeated the skill marker'
         : 'marker not found in the model reply',
   })
+  const failedLoads = skillRecords.filter((record) => record.ok !== true)
+  const firstError = failedLoads.find((record) => typeof record.error === 'string' && record.error.trim().length > 0)
   rows.push({
     id: 'no-load-error',
-    status: skillRecords.every((record) => record.ok === true) ? 'PASS' : 'FAIL',
-    detail: String(skillRecords.filter((record) => record.ok !== true).length) + ' failed load(s)',
+    status: failedLoads.length === 0 ? 'PASS' : 'FAIL',
+    detail:
+      String(failedLoads.length) +
+      ' failed load(s)' +
+      (firstError ? ': ' + String(firstError.error).slice(0, 120) : ''),
   })
 
   const counts = summarize(rows)
