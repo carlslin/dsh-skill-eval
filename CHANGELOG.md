@@ -1,5 +1,37 @@
 # Changelog
 
+## 1.30.0 — Full catalog audit, content-hash versioning, model matrix & dark-mode fixes
+
+- **Full catalog audit & token tax.** Added `estimateCatalogTokens()`,
+  `buildCatalogAudit()`, and `renderCatalogMarkdown()` with single-snapshot
+  auditing, `skill_eval_report` `view: 'catalog'`, and `/skill-eval catalog` /
+  `unused` commands. `CatalogAuditBar` surfaces unused skills, per-turn token
+  tax, both critical and warning security findings, explicit
+  `passed`/`findings`/`unavailable`/`failed` scan states, and omitted-count
+  disclosure when capped.
+- **Content-hash auto versioning & regression tracking.** `staticProfile()` now
+  emits a `contentHash` (including `whenToUse`-only skills), the recorder binds
+  `windowId` and load timestamp even for async `resolveSkill()` and migrates
+  legacy fingerprints without false `edit` boundaries, and `skillVersionsOf()`
+  tracks distinct versions with per-version static scoring and
+  reliable-baseline regression detection surfaced as version evidence chips and
+  a version-evolution card.
+- **Model × Skill matrix & multi-surface UI unification.** Added
+  `ModelMatrixCard` (preserving the active model filter across slices and
+  disclosing truncation). Unified button, chip, KPI, and segment-group styles
+  across Board, TurnCard, Settings, and ReportOverlay, aligned icons, and
+  replaced `offsetParent`-based focus-trap filtering with visibility checks so
+  `Shift+Tab` wraps reliably in dialogs.
+- **DeepSeek Harness `0.4.x` dark-mode & web-auth fixes.** Switched
+  `.sev-btn--primary` foreground to `--dsw-alias-label-primary-foreground`,
+  `.sev-panel`/`.sev-dialog` surfaces to `--dsw-alias-bg-base` (removing the
+  dialog outer focus ring), resting borders to `--dsw-alias-border-l2`, and
+  blue accents to `--dsw-alias-state-business-primary`, with dark-mode banners
+  in `renderConfigHtml`. Added one-time `?token=` cookie handshake and
+  `displayBaseUrl()` redaction in `scripts/lib.mjs`, `scripts/accept.mjs`, and
+  `scripts/verify-live.mjs`.
+- Tests: **463 passing**.
+
 ## 1.29.1 — PDD Kit audit root-cause fixes (concurrency, stats & a11y)
 
 - **Atomic store reads & cross-process lock ownership.** `EventStore.readAll()`
