@@ -19,6 +19,17 @@ const settingsStore = createStore<{
 }>({ loading: false, saving: false, data: null, error: null, savedAt: 0 })
 const useSettings = () => useSyncExternalStore(settingsStore.subscribe, settingsStore.get, settingsStore.get)
 
+/** Route hint from the settings payload; lets the native config page honor a custom dashboardPath. */
+function settingsPageHint(kind: 'board' | 'config'): string | null {
+  try {
+    const pages = settingsStore.get().data?.pages
+    const value = pages && pages[kind]
+    return typeof value === 'string' && value ? value : null
+  } catch {
+    return null
+  }
+}
+
 // One generation counter for reads and writes: a slow GET must not overwrite
 // the values a newer save just persisted.
 let settingsGeneration = 0

@@ -36,7 +36,7 @@ export function bootstrapCI<T>(
     const value = compute(draw)
     if (typeof value === 'number' && Number.isFinite(value)) totals.push(value)
   }
-  if (totals.length < 20) return null
+  if (totals.length === 0) return null
   totals.sort((a, b) => a - b)
   // Nearest-rank quantiles; floor the low end and ceil the high end so the
   // interval stays conservative after the 0.1 display rounding below.

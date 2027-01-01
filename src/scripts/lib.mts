@@ -5,6 +5,20 @@ import path from 'node:path'
 import { pickBaseUrl } from '../lib/accept.ts'
 import type { Json } from '../lib/types.ts'
 
+/** Read the package manifest from either a source checkout (src/scripts) or the built scripts dir. */
+export async function readPackageManifest(): Promise<Json> {
+  const candidates = [new URL('../package.json', import.meta.url), new URL('../../package.json', import.meta.url)]
+  let lastError: unknown = null
+  for (const candidate of candidates) {
+    try {
+      return JSON.parse(await readFile(candidate, 'utf8'))
+    } catch (error) {
+      lastError = error
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('could not read package.json')
+}
+
 /** The relay bridge the desktop app writes; missing/unreadable means "none". */
 export async function readBridge(): Promise<Json> {
   const home = process.env.DSH_HOME || path.join(homedir(), '.dsh')
@@ -78,6 +92,11 @@ export function displayBaseUrl(base: string): string {
   }
 }
 
+/** Remove token query values from arbitrary error/diagnostic text. */
+export function sanitizeErrorText(text: unknown): string {
+  return String(text ?? '').replace(/([?&]token=)[^&#\s)"'<>]*/gi, '$1<redacted>')
+}
+
 const sessionCookies = new Map<string, string>()
 
 async function authCookieFor(base: string, timeoutMs: number): Promise<{ cleanBase: string; cookie: string | null }> {
@@ -95,7 +114,7 @@ async function authCookieFor(base: string, timeoutMs: number): Promise<{ cleanBa
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
-    const handshakeUrl = `${parsed.origin}/?token=${encodeURIComponent(token)}`
+    const handshakeUrl = `${cleanBase}/?token=${encodeURIComponent(token)}`
     const response = await fetch(handshakeUrl, { redirect: 'manual', signal: controller.signal })
     const rawCookies =
       typeof response.headers.getSetCookie === 'function'
@@ -134,7 +153,23 @@ export async function httpGet(
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
     const headers: Record<string, string> = cookie ? { cookie } : {}
-    const response = await fetch(url, { headers, signal: controller.signal })
+    let response: Response
+    try {
+      response = await fetch(url, { headers, signal: controller.signal })
+    } catch (cause) {
+      const raw = cause as { code?: unknown; message?: unknown; name?: unknown } | null
+      const detail = sanitizeErrorText(
+        raw && typeof raw.code === 'string' && raw.code
+          ? raw.code
+          : raw && typeof raw.message === 'string'
+            ? raw.message
+            : 'fetch failed',
+      )
+      const message = `${sanitizeErrorText(url)} is unreachable (${detail})`
+      const error = new Error(message) as Error & { unreachable?: boolean }
+      if (!/Failed to parse URL|Invalid URL/i.test(detail)) error.unreachable = true
+      throw error
+    }
     const body = await response.text()
     const type = response.headers.get('content-type') || ''
     if (!response.ok) throw new Error(`${url} → HTTP ${response.status}`)

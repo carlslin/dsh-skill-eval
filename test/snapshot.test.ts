@@ -336,3 +336,89 @@ test('per-turn json snapshots omit bulky report arrays', async () => {
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('listTurnReports keeps the full session id for long DSH session ids', async () => {
+  const dir = await tempDir()
+  const sid = 'session-7b60d8df-f87d-4cba-ac79-9445c4b60778'
+  const report = partial<Report>({
+    ...REPORT,
+    turnLoads: [{ sessionId: sid, turn: 7, skills: ['pdf-tools'], firstAt: 1, lastAt: 2 }],
+  })
+  try {
+    const snapshots = createSnapshots({ analyzer: fakeAnalyzer(report), dir, debounceMs: 1, turnReports: true })
+    await snapshots.writeNow()
+    const rows = await listTurnReports(dir)
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0].sessionId, sid, 'the compact snapshot carries the untruncated id')
+    assert.equal(rows[0].turn, 7)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('a concurrent turn request never invents a board for the globally newest turn', async () => {
+  const dir = await tempDir()
+  const report = partial<Report>({
+    ...REPORT,
+    turnLoads: [
+      { sessionId: 'session-a', turn: 1, skills: ['pdf-tools'], firstAt: 1, lastAt: 10 },
+      { sessionId: 'session-d', turn: 2, skills: ['pdf-tools'], firstAt: 5, lastAt: 20 },
+    ],
+  })
+  const gate: { release: (() => void) | null } = { release: null }
+  let builds = 0
+  const delayed = {
+    async build() {
+      builds += 1
+      if (builds <= 2)
+        await new Promise<void>((resolve) => {
+          gate.release = resolve
+        })
+      return report
+    },
+  }
+  try {
+    const snapshots = createSnapshots({ analyzer: delayed, dir, debounceMs: 5, enabled: false, turnReports: true })
+    snapshots.request({ sessionId: 'session-a', turn: 1 })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.ok(gate.release, 'first build is running')
+    snapshots.request({ sessionId: 'session-none', turn: 9 })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    gate.release?.()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    // The coalesced follow-up (if any) also awaits the delayed analyzer.
+    gate.release?.()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    const rows = await listTurnReports(dir)
+    assert.deepEqual(
+      rows.map((row) => [row.sessionId, row.turn]),
+      [['session-a', 1]],
+    )
+    await snapshots.dispose()
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('the per-turn markdown board lists only the skills loaded in that turn', async () => {
+  const dir = await tempDir()
+  const report = partial<Report>({
+    ...REPORT,
+    skills: [
+      { ...REPORT.skills[0], skill: 'pdf-tools' },
+      { ...REPORT.skills[0], skill: 'xlsx-tools' },
+    ],
+    turnLoads: [{ sessionId: 'session-abcdef123456', turn: 7, skills: ['pdf-tools'], firstAt: 1, lastAt: 2 }],
+  })
+  try {
+    const snapshots = createSnapshots({ analyzer: fakeAnalyzer(report), dir, debounceMs: 1, turnReports: true })
+    await snapshots.writeNow()
+    const turnMarkdown = await readFile(path.join(dir, 'turns', 'session-abcdef123456-t7.md'), 'utf8')
+    assert.match(turnMarkdown, /pdf-tools/)
+    assert.doesNotMatch(turnMarkdown, /xlsx-tools/, 'another turn or history must not leak into the turn board')
+    const latest = await readFile(path.join(dir, 'latest.md'), 'utf8')
+    assert.match(latest, /xlsx-tools/)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

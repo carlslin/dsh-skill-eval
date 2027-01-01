@@ -23,6 +23,14 @@ function pct(x: number | null | undefined): string {
 
 const SEV_ICON: Record<string, string> = { critical: '🛑', warning: '⚠️', info: 'ℹ️' }
 
+/** Escape free text for evidence lines without truncating long fixes. */
+function escapeAdvice(value: unknown): string {
+  return String(value ?? '')
+    .replace(/`/g, "'")
+    .replace(/\|/g, '｜')
+    .replace(/[\r\n]+/g, ' ')
+}
+
 export function renderCatalogMarkdown(report: Pick<Report, 'catalog'>): string {
   const catalog = report.catalog
   const lines = ['## Skill catalog audit', '']
@@ -97,8 +105,8 @@ export function renderMcpMarkdown(
     lines.push('### MCP fixes')
     lines.push('')
     for (const item of advice.slice(0, 6)) {
-      lines.push(`${SEV_ICON[item.severity] ?? '•'} **${item.title}** — ${item.evidence}`)
-      lines.push(`   ↳ fix: ${item.fix}`)
+      lines.push(`${SEV_ICON[item.severity] ?? '•'} **${escapeAdvice(item.title)}** — ${escapeAdvice(item.evidence)}`)
+      lines.push(`   ↳ fix: ${escapeAdvice(item.fix)}`)
     }
   }
 
@@ -152,13 +160,13 @@ export function renderRunsMarkdown(report: Pick<Report, 'runs'>): string {
   lines.push('|---|---|---|---|---|---|---|---|---|---|')
   for (const run of rows.slice(0, 12)) {
     lines.push(
-      `| \`${run.sessionId.slice(-8)}\` | ${fmt(run.score?.total)}${
+      `| \`${escapeMdCell(run.sessionId.slice(-8))}\` | ${fmt(run.score?.total)}${
         run.score?.ci ? ` (${fmt(run.score.ci.low, 0)}–${fmt(run.score.ci.high, 0)})` : ''
       } | **${run.score?.grade ?? '—'}** | ${
         run.score?.confidence ?? '—'
       } | ${run.loads} | ${run.toolCalls} | ${run.errors} | ${run.corrections} | ${run.mcpCalls}/${run.mcpErrors} | ${run.skills
         .slice(0, 3)
-        .map((s) => `\`${s}\``)
+        .map((s) => `\`${escapeMdCell(s)}\``)
         .join(', ')} |`,
     )
   }
@@ -199,7 +207,7 @@ export function renderSummaryMarkdown(report: Report): string {
   lines.push('## Skill execution report')
   lines.push('')
   lines.push(
-    `recorded **${report.totals.invocations}** skill load(s) across **${report.totals.skills}** skill(s) · ${report.totals.closed} closed window(s) · data: \`${report.dataDir}\``,
+    `recorded **${report.totals.invocations}** skill load(s) across **${report.totals.skills}** skill(s) · ${report.totals.closed} closed window(s) · data: \`${escapeMdCell(report.dataDir)}\``,
   )
   lines.push('')
   if (report.skills.length === 0) {
@@ -261,13 +269,13 @@ export function renderSummaryMarkdown(report: Report): string {
     lines.push('|---|---|---|---|---|---|---|')
     for (const row of report.mcpServers) {
       lines.push(
-        `| \`${row.server}\` | ${fmt(row.health)} | **${row.grade}** | ${row.calls} | ${pct(row.errorRate)} | ${
+        `| \`${escapeMdCell(row.server)}\` | ${fmt(row.health)} | **${escapeMdCell(row.grade)}** | ${row.calls} | ${pct(row.errorRate)} | ${
           row.p50Ms === null ? '—' : `${row.p50Ms}ms`
         } | ${row.p95Ms === null ? '—' : `${row.p95Ms}ms`} |`,
       )
     }
     for (const item of (report.mcpAdvice ?? []).slice(0, 4)) {
-      lines.push(`${SEV_ICON[item.severity] ?? '•'} ${item.title} — ${item.evidence}`)
+      lines.push(`${SEV_ICON[item.severity] ?? '•'} ${escapeAdvice(item.title)} — ${escapeAdvice(item.evidence)}`)
     }
     lines.push('')
   }
@@ -300,11 +308,13 @@ export function renderSummaryMarkdown(report: Report): string {
         lines.push(`_edit budget: ${s.adviceBudget} concurrent change(s) this round_`)
       }
       if (s.exploration) {
-        lines.push(`_exploration: ${s.exploration.reason} → next change should target \`${s.exploration.suggestion}\`_`)
+        lines.push(
+          `_exploration: ${escapeAdvice(s.exploration.reason)} → next change should target \`${escapeAdvice(s.exploration.suggestion)}\`_`,
+        )
       }
       for (const a of s.topAdvice) {
-        lines.push(`${SEV_ICON[a.severity] ?? '•'} **${a.title}** — ${a.evidence}`)
-        lines.push(`   ↳ fix: ${a.fix}`)
+        lines.push(`${SEV_ICON[a.severity] ?? '•'} **${escapeAdvice(a.title)}** — ${escapeAdvice(a.evidence)}`)
+        lines.push(`   ↳ fix: ${escapeAdvice(a.fix)}`)
       }
       lines.push('')
     }
@@ -371,12 +381,18 @@ export function renderSkillMarkdown(entry: SkillEntry): string {
   if (modelMix.length > 0) {
     lines.push(
       '- model mix: ' +
-        modelMix.map((item) => item.model + '×' + item.loads).join(', ') +
+        modelMix.map((item) => escapeMdCell(item.model) + '×' + item.loads).join(', ') +
         (entry.mixedModels ? ' (mixed; score is not model-conditional)' : ''),
     )
   }
   const presetKeys = Object.keys(entry.stats.presets ?? {})
-  if (presetKeys.length > 0) lines.push(`- presets observed: ${presetKeys.slice(0, 3).join(', ')}`)
+  if (presetKeys.length > 0)
+    lines.push(
+      `- presets observed: ${presetKeys
+        .slice(0, 3)
+        .map((key) => escapeMdCell(key))
+        .join(', ')}`,
+    )
   const breakdown = entry.modelBreakdown ?? []
   if (breakdown.length >= 2) {
     lines.push('')
@@ -425,11 +441,11 @@ export function renderSkillMarkdown(entry: SkillEntry): string {
   if (entry.staticQuality) {
     lines.push('')
     lines.push(
-      `### authoring (static ${fmt(entry.staticQuality.score)}/100, ${entry.staticQuality.bodyLines} body lines, ${entry.staticQuality.source ?? 'unknown source'})`,
+      `### authoring (static ${fmt(entry.staticQuality.score)}/100, ${entry.staticQuality.bodyLines} body lines, ${escapeMdCell(entry.staticQuality.source ?? 'unknown source')})`,
     )
     for (const c of entry.staticQuality.checks ?? []) {
       if (c.skipped || (c.fraction ?? 0) >= 1) continue
-      lines.push(`- ✗ ${c.label} (${c.points}/${c.weight})`)
+      lines.push(`- ✗ ${escapeMdCell(c.label)} (${c.points}/${c.weight})`)
     }
   }
   lines.push('')
@@ -437,9 +453,9 @@ export function renderSkillMarkdown(entry: SkillEntry): string {
   lines.push('')
   if (entry.advice.length === 0) lines.push('Nothing to fix from the recorded evidence.')
   for (const a of entry.advice) {
-    lines.push(`${SEV_ICON[a.severity] ?? '•'} **[${a.severity}] ${a.title}** (${a.dimension})`)
-    lines.push(`   evidence: ${a.evidence}`)
-    lines.push(`   fix: ${a.fix}`)
+    lines.push(`${SEV_ICON[a.severity] ?? '•'} **[${a.severity}] ${escapeAdvice(a.title)}** (${a.dimension})`)
+    lines.push(`   evidence: ${escapeAdvice(a.evidence)}`)
+    lines.push(`   fix: ${escapeAdvice(a.fix)}`)
   }
   return lines.join('\n')
 }
@@ -448,11 +464,25 @@ export function renderSkillMarkdown(entry: SkillEntry): string {
 // HTML dashboard
 // ---------------------------------------------------------------------------
 
-function scoreColor(v: number | null | undefined): string {
+interface ScoreThresholds {
+  excellent?: number
+  good?: number
+  pass?: number
+}
+
+function thresholdValue(value: unknown, fallback: number): number {
+  const num = Number(value)
+  return Number.isFinite(num) && num > 0 && num <= 100 ? num : fallback
+}
+
+function scoreColor(v: number | null | undefined, thresholds?: ScoreThresholds | null): string {
   if (typeof v !== 'number' || !Number.isFinite(v)) return '#666'
-  if (v >= 90) return '#2f9e44'
-  if (v >= 80) return '#5c9e2f'
-  if (v >= 70) return '#c9a227'
+  const excellent = thresholdValue(thresholds?.excellent, 90)
+  const good = thresholdValue(thresholds?.good, 80)
+  const pass = thresholdValue(thresholds?.pass, 70)
+  if (v >= excellent) return '#2f9e44'
+  if (v >= good) return '#5c9e2f'
+  if (v >= pass) return '#c9a227'
   if (v >= 60) return '#d97706'
   return '#c92a2a'
 }
@@ -490,8 +520,28 @@ export function resolveLang(acceptLanguage: unknown, explicit: unknown): 'zh' | 
   if (explicitLang.startsWith('zh')) return 'zh'
   if (explicitLang.startsWith('en')) return 'en'
   const header = typeof acceptLanguage === 'string' ? acceptLanguage.toLowerCase() : ''
-  if (header.includes('zh')) return 'zh'
-  if (header.includes('en')) return 'en'
+  const candidates = header
+    .split(',')
+    .map((part, index) => {
+      const pieces = part.trim().split(';')
+      const tag = (pieces[0] ?? '').trim()
+      let q = 1
+      for (const param of pieces.slice(1)) {
+        const match = /^\s*q\s*=\s*([0-9.]+)\s*$/i.exec(param)
+        if (match) {
+          const parsed = Number(match[1])
+          if (Number.isFinite(parsed)) q = parsed
+        }
+      }
+      return { tag, q, index }
+    })
+    .filter((item) => item.tag)
+    .sort((a, b) => b.q - a.q || a.index - b.index)
+  for (const { tag, q } of candidates) {
+    if (q <= 0) continue
+    if (tag === 'zh' || tag.startsWith('zh-')) return 'zh'
+    if (tag === 'en' || tag.startsWith('en-')) return 'en'
+  }
   return 'en'
 }
 
@@ -674,6 +724,7 @@ const BOARD: Record<'en' | 'zh', BoardText> = {
 export function renderHtml(input: Report, options: { lang?: string; base?: string } = {}): string {
   const lang = options.lang === 'zh' ? 'zh' : 'en'
   const report = localizeReport(input, lang)
+  const scoreThresholds = report.scoring?.thresholds ?? null
   const t = BOARD[lang]
   const rows = report.skills
     .map((s) => {
@@ -688,7 +739,7 @@ export function renderHtml(input: Report, options: { lang?: string; base?: strin
       )
         .map(
           ([label, v]) =>
-            `<div class="dim"><div class="dim-head"><span>${esc(t.dims[label] ?? label)}</span><b>${fmt(v)}</b></div><span class="track"><i style="width:${v !== null && Number.isFinite(v) ? Math.max(0, Math.min(100, v)) : 0}%;background:${scoreColor(v)}"></i></span></div>`,
+            `<div class="dim"><div class="dim-head"><span>${esc(t.dims[label] ?? label)}</span><b>${fmt(v)}</b></div><span class="track"><i style="width:${v !== null && Number.isFinite(v) ? Math.max(0, Math.min(100, v)) : 0}%;background:${scoreColor(v, scoreThresholds)}"></i></span></div>`,
         )
         .join('')
       const security = s.security
@@ -709,8 +760,8 @@ export function renderHtml(input: Report, options: { lang?: string; base?: strin
       return `<article class="card">
   <header>
     <div class="name">${esc(s.skill)}</div>
-    <div class="grade" style="color:${scoreColor(s.score.total)}">${esc(s.score.grade)}</div>
-    <div class="total" style="color:${scoreColor(s.score.total)}">${fmt(s.score.total)}${s.score.provisional ? '<sup>*</sup>' : ''}</div>
+    <div class="grade" style="color:${scoreColor(s.score.total, scoreThresholds)}">${esc(s.score.grade)}</div>
+    <div class="total" style="color:${scoreColor(s.score.total, scoreThresholds)}">${fmt(s.score.total)}${s.score.provisional ? '<sup>*</sup>' : ''}</div>
   </header>
   <div class="dims">${cells}</div>
   <div class="meta">${esc(t.meta(s))}</div>
@@ -855,7 +906,7 @@ ${tableSection(
   (report.mcpServers ?? []).map((row) => [
     esc(row.server),
     fmt(row.health),
-    `<b style="color:${scoreColor(row.health)}">${esc(row.grade)}</b>`,
+    `<b style="color:${scoreColor(row.health, scoreThresholds)}">${esc(row.grade)}</b>`,
     String(row.calls),
     pct(row.errorRate),
     row.p50Ms === null ? '—' : `${row.p50Ms}ms`,
@@ -871,7 +922,7 @@ ${tableSection(
     .map((run) => [
       esc(run.sessionId.slice(-8)),
       fmt(run.score?.total),
-      `<b style="color:${scoreColor(run.score?.total)}">${esc(run.score?.grade ?? '—')}</b>`,
+      `<b style="color:${scoreColor(run.score?.total, scoreThresholds)}">${esc(run.score?.grade ?? '—')}</b>`,
       String(run.loads),
       String(run.toolCalls),
       String(run.errors),

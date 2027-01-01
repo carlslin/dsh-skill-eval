@@ -1,3 +1,5 @@
+import { stat as statFile } from 'node:fs/promises'
+import { dirname } from 'node:path'
 import { EventStore, resolveDataDir, foldSamples } from './store.ts'
 import {
   RUBRIC_VERSION,
@@ -19,6 +21,7 @@ import { normalizeSecurityReport, type SecurityReport } from './security.ts'
 import { buildValidity } from './validity.ts'
 import { buildSteps, summarizeSteps, type Step } from './steps.ts'
 import { hashSeed } from './random.ts'
+import { checkReferences } from './integrity.ts'
 import type { FoldedSample } from './store.ts'
 import type { Host, StoredRecord, Thresholds, Weights } from './types.ts'
 
@@ -512,7 +515,9 @@ export function skillVersionsOf({
     lastHash = hash
     boundaries.push({ at: record.at, hash, source: 'static', profile })
   }
-  const sortedEdits = [...edits].filter((record) => record && isFiniteTs(record.at)).sort((a, b) => a.at - b.at)
+  const sortedEdits = [...edits]
+    .filter((record) => record && isFiniteTs(record.at) && record.verdict !== 'reject')
+    .sort((a, b) => a.at - b.at)
   for (const edit of sortedEdits) {
     const at = edit.at
     const hash = typeof edit.diffHash === 'string' && edit.diffHash.length > 0 ? edit.diffHash : null
@@ -556,17 +561,22 @@ export function skillVersionsOf({
         : null
     const boundStatic = winId ? staticByWindowId.get(winId) : undefined
     if (boundStatic) {
-      let matchIdx = -1
-      for (let i = 0; i < boundaries.length; i += 1) {
-        if (boundaries[i].hash === boundStatic.hash) {
-          matchIdx = i
-          if (isFiniteTs(sample.at) && boundaries[i].at <= sample.at) continue
-          break
+      if (!isFiniteTs(sample.at)) {
+        const idx = boundaries.findIndex((boundary) => boundary.hash === boundStatic.hash)
+        if (idx >= 0) {
+          push(idx, sample)
+          continue
         }
-      }
-      if (matchIdx >= 0) {
-        push(matchIdx, sample)
-        continue
+      } else {
+        let matchIdx = -1
+        for (let i = 0; i < boundaries.length; i += 1) {
+          if (boundaries[i].at > sample.at) break
+          if (boundaries[i].hash === boundStatic.hash) matchIdx = i
+        }
+        if (matchIdx >= 0) {
+          push(matchIdx, sample)
+          continue
+        }
       }
     }
     if (!isFiniteTs(sample.at)) {
@@ -696,8 +706,39 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
   const store = new EventStore(resolveDataDir(config))
   const staticCache = new Map<string, StaticQuality | null>()
   const inflightStatic = new Map<string, Promise<StaticQuality | null>>()
+  const scopeIds = new WeakMap<object, number>()
+  let nextScopeId = 1
   let cacheGeneration = 0
-  let reportCache: { stamp: string; at: number; gen: number; report: Report } | null = null
+  let reportCache: { stamp: string; at: number; gen: number; scope: string; report: Report } | null = null
+
+  const scopeKey = (scope: unknown): string => {
+    if (scope === undefined || scope === null) return 'global'
+    if (typeof scope === 'object' || typeof scope === 'function') {
+      const object = scope as object
+      let id = scopeIds.get(object)
+      if (id === undefined) {
+        id = nextScopeId
+        nextScopeId += 1
+        scopeIds.set(object, id)
+      }
+      return `object:${id}`
+    }
+    return `value:${String(scope)}`
+  }
+
+  const lookupOptions = (scope: unknown, cwd?: string): Record<string, unknown> => {
+    const options: Record<string, unknown> = {}
+    if (scope !== undefined && scope !== null) options.scope = scope
+    if (cwd !== undefined) options.cwd = cwd
+    return options
+  }
+
+  const lookupAttempts = (scope: unknown): Record<string, unknown>[] => [
+    lookupOptions(scope),
+    lookupOptions(scope, process.cwd()),
+  ]
+
+  const staticKey = (scope: unknown, name: string): string => `${scopeKey(scope)}\u0000${name}`
 
   const invalidate = () => {
     cacheGeneration += 1
@@ -712,21 +753,40 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
     options: Record<string, unknown>,
     catalogComplete: boolean,
     gen: number,
+    scope: unknown,
   ): Promise<{ status: 'ok' | 'unavailable' | 'failed'; profile: StaticQuality | null }> {
     const name = String(summary?.name ?? '')
     if (!name) return { status: 'unavailable', profile: null }
-    if (gen === cacheGeneration && staticCache.has(name)) {
-      const cached = staticCache.get(name) ?? null
+    const key = staticKey(scope, name)
+    if (gen === cacheGeneration && staticCache.has(key)) {
+      const cached = staticCache.get(key) ?? null
       return { status: cached ? 'ok' : 'unavailable', profile: cached }
     }
     try {
       const definition = await ctx.skills.get(name, options)
       if (!definition) {
-        if (gen === cacheGeneration) staticCache.set(name, null)
+        if (gen === cacheGeneration) staticCache.set(key, null)
         return { status: 'unavailable', profile: null }
       }
-      const profile = staticProfile(summary, definition, { catalogComplete })
-      if (gen === cacheGeneration) staticCache.set(name, profile)
+      // Reference integrity needs the filesystem view, so it is resolved here,
+      // while the skill directory is still known, and handed to the pure profile.
+      let integrity = null
+      try {
+        const baseDir =
+          (summary &&
+            typeof summary.resourceBase === 'object' &&
+            summary.resourceBase &&
+            summary.resourceBase.kind === 'directory' &&
+            summary.resourceBase.path) ||
+          (summary && typeof summary.path === 'string' ? dirname(summary.path) : null)
+        if (baseDir && definition) {
+          integrity = await checkReferences({ baseDir, content: definition.content, stat: statFile })
+        }
+      } catch {
+        integrity = null
+      }
+      const profile = staticProfile(summary, definition, { integrity, catalogComplete })
+      if (gen === cacheGeneration) staticCache.set(key, profile)
       return { status: profile ? 'ok' : 'unavailable', profile }
     } catch {
       return { status: 'failed', profile: null }
@@ -738,16 +798,17 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
    * profile captured at load time, which is the only path that knows the
    * agent-scoped layer the skill was resolved from.
    */
-  async function catalogStatic(name: string): Promise<StaticQuality | null | undefined> {
+  async function catalogStatic(name: string, scope?: unknown): Promise<StaticQuality | null | undefined> {
     const gen = cacheGeneration
-    if (staticCache.has(name)) return staticCache.get(name)
-    const inflightKey = `${gen}:${name}`
+    const key = staticKey(scope, name)
+    if (staticCache.has(key)) return staticCache.get(key)
+    const inflightKey = `${gen}:${key}`
     const pending = inflightStatic.get(inflightKey)
     if (pending) return pending
     const task = (async () => {
       let profile: StaticQuality | null = null
       let sawError = false
-      for (const options of [{}, { cwd: process.cwd() }]) {
+      for (const options of lookupAttempts(scope)) {
         try {
           const snapshot =
             typeof ctx.skills.snapshot === 'function'
@@ -763,7 +824,7 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
           profile = null
         }
       }
-      if (gen === cacheGeneration && !sawError) staticCache.set(name, profile)
+      if (gen === cacheGeneration && !sawError) staticCache.set(key, profile)
       return profile
     })()
     inflightStatic.set(inflightKey, task)
@@ -774,12 +835,12 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
     }
   }
 
-  async function buildCatalogAudit(activeNames: Set<string>, gen: number): Promise<CatalogAudit> {
+  async function buildCatalogAudit(activeNames: Set<string>, gen: number, scope?: unknown): Promise<CatalogAudit> {
     if (!ctx?.skills) return emptyCatalogAudit('empty', true)
     let snapshot: { skills?: Host[]; complete?: boolean } | null = null
     let chosenOptions: Record<string, unknown> = {}
     let sawError = false
-    for (const options of [{}, { cwd: process.cwd() }]) {
+    for (const options of lookupAttempts(scope)) {
       try {
         snapshot =
           typeof ctx.skills.snapshot === 'function'
@@ -841,7 +902,7 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
         const index = cursor
         cursor += 1
         const item = targets[index]
-        const res = await resolveStaticFromSummary(item.summary, chosenOptions, discoveryComplete, gen)
+        const res = await resolveStaticFromSummary(item.summary, chosenOptions, discoveryComplete, gen, scope)
         const sp = res.profile
         const sec = sp?.security ?? null
         const failedChecks = Array.isArray(sp?.failedChecks) ? sp.failedChecks : []
@@ -918,8 +979,9 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
   async function resolveStatic(
     name: string,
     records: readonly StoredRecord[] = [],
+    scope?: unknown,
   ): Promise<StaticQuality | null | undefined> {
-    const profile = (await catalogStatic(name)) ?? recordedStatic(records, name)
+    const profile = (await catalogStatic(name, scope)) ?? recordedStatic(records, name)
     if (!profile || typeof profile !== 'object' || !('content' in profile)) return profile
     // old static records embedded the whole body; never surface it again
     const { content: _body, ...rest } = profile
@@ -928,30 +990,35 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
 
   type Report = Awaited<ReturnType<typeof compute>>
 
-  async function build(options: { skill?: string; sinceMs?: number } = {}): Promise<Report> {
+  async function build(options: { skill?: string; sinceMs?: number; scope?: unknown } = {}): Promise<Report> {
     // The panel polls and each turn strip asks once; reuse the last report while
     // the store has not changed (EventStore.version) and settings are unchanged.
     const stamp = await store.stamp()
     const gen = cacheGeneration
+    const reportScope = scopeKey(options.scope)
     const hasFilter =
       Boolean(options.skill) || (typeof options.sinceMs === 'number' && Number.isFinite(options.sinceMs))
     if (
       !hasFilter &&
       reportCache &&
       reportCache.gen === gen &&
+      reportCache.scope === reportScope &&
       reportCache.stamp === stamp &&
       Date.now() - reportCache.at < 2000
     ) {
       return reportCache.report
     }
     const report = await compute(options, gen)
-    if (!hasFilter && gen === cacheGeneration) reportCache = { stamp, at: Date.now(), gen, report }
+    if (!hasFilter && gen === cacheGeneration) {
+      reportCache = { stamp, at: Date.now(), gen, scope: reportScope, report }
+    }
     return report
   }
 
-  async function compute(options: { skill?: string; sinceMs?: number }, gen = cacheGeneration) {
+  async function compute(options: { skill?: string; sinceMs?: number; scope?: unknown }, gen = cacheGeneration) {
     const allRecords = await store.readAll()
     const sinceMs = typeof options.sinceMs === 'number' && Number.isFinite(options.sinceMs) ? options.sinceMs : null
+    const scope = options.scope
     const records =
       sinceMs === null
         ? allRecords
@@ -964,6 +1031,9 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
                 Number(record.at) >= sinceMs),
           )
     const folded = foldSamples(records)
+    // The catalog audit describes the installed catalog, so "active" means any
+    // all-time telemetry, not only samples inside a sinceMs range window.
+    const activeNames = new Set((sinceMs === null ? folded : foldSamples(allRecords)).map((group) => group.skill))
     const weights = normalizeWeights(config.weights)
     const thresholds = resolveThresholds(config.thresholds)
     const minSamples = config.minSamples ?? 3
@@ -976,7 +1046,7 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
       const cacheReadWeight = config.cacheReadWeight ?? 0
       const tokenBudgetPerLoad = config.tokenBudgetPerLoad ?? 20000
       const stats = aggregate(group.samples, { cacheReadWeight })
-      const sp = await resolveStatic(group.skill, records)
+      const sp = await resolveStatic(group.skill, records, scope)
       // The point estimate and every bootstrap draw must use the same scoring
       // options, or the interval can exclude the score it belongs to.
       const scoreSamples = (samples: FoldedSample[], overrideStatic?: StaticQuality | null) =>
@@ -1137,9 +1207,7 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
       }
     }
     visibleSteps.sort((a, b) => (a.at ?? 0) - (b.at ?? 0))
-    const catalog = options.skill
-      ? emptyCatalogAudit()
-      : await buildCatalogAudit(new Set(entries.map((entry) => entry.skill)), gen)
+    const catalog = options.skill ? emptyCatalogAudit() : await buildCatalogAudit(activeNames, gen, scope)
     const report = {
       generatedAt: new Date().toISOString(),
       dataDir: store.dir,
@@ -1198,8 +1266,8 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
     return { ...report, loopPlans }
   }
 
-  async function buildOne(name: string): Promise<Report['skills'][number] | null> {
-    const report = await build({ skill: name })
+  async function buildOne(name: string, options: { scope?: unknown } = {}): Promise<Report['skills'][number] | null> {
+    const report = await build({ ...options, skill: name })
     return report.skills[0] ?? null
   }
 

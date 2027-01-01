@@ -10,10 +10,19 @@
  */
 import { readFile, readdir } from 'node:fs/promises'
 import path from 'node:path'
-import { dashboardBase, displayBaseUrl, expectedVersion, httpGet, resolveBaseUrl } from './lib.mts'
+import {
+  dashboardBase,
+  displayBaseUrl,
+  expectedVersion,
+  httpGet,
+  readPackageManifest,
+  resolveBaseUrl,
+  sanitizeErrorText,
+} from './lib.mts'
+import { UNREACHABLE_HINT } from '../lib/accept.ts'
 import type { Json } from '../lib/types.ts'
 
-const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
+const manifest = await readPackageManifest()
 const version = expectedVersion(manifest.version)
 
 const resolved = await resolveBaseUrl(process.argv[2])
@@ -27,14 +36,44 @@ const dashboard = dashboardBase()
 // alias always belongs to the generation that just started.
 const boardPath = `${dashboard}/board/${version}`
 const configPath = `${boardPath}/config`
-const rows: Array<{ id: string; ok: boolean; detail: string; manual: boolean; skipped?: boolean }> = []
-const add = (id: string, ok: boolean, detail: string, options: { manual?: boolean; skipped?: boolean } = {}) =>
-  rows.push({ id, ok, detail, manual: options.manual === true, skipped: options.skipped === true })
+const rows: Array<{
+  id: string
+  ok: boolean
+  detail: string
+  manual: boolean
+  skipped?: boolean
+  unreachable?: boolean
+}> = []
+const add = (
+  id: string,
+  ok: boolean,
+  detail: string,
+  options: { manual?: boolean; skipped?: boolean; unreachable?: boolean } = {},
+) =>
+  rows.push({
+    id,
+    ok,
+    detail,
+    manual: options.manual === true,
+    skipped: options.skipped === true,
+    unreachable: options.unreachable === true,
+  })
+
+function errorDetail(error: unknown): string {
+  return sanitizeErrorText(error instanceof Error ? error.message : String(error))
+}
+
+function unreachableError(error: unknown): boolean {
+  if (error && typeof error === 'object' && (error as { unreachable?: unknown }).unreachable === true) return true
+  return /fetch failed|ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|ETIMEDOUT|network timeout/i.test(errorDetail(error))
+}
 
 const get = (pathname: string, expectType: string) => httpGet(base, pathname, { expectType })
 
 // 1. the generation alias and the JSON contract
 let report: Json = null
+let settingsValues: Json = null
+let hostUnreachable = false
 try {
   const { body } = await get(`${dashboard}/data/${version}`, 'application/json')
   report = JSON.parse(body)
@@ -46,13 +85,16 @@ try {
     missing.length === 0 ? `data/${version} → JSON with ${keys.length} keys` : `missing ${missing.join(', ')}`,
   )
 } catch (error) {
-  add('versioned-json', false, error instanceof Error ? error.message : String(error))
+  const unreachable = unreachableError(error)
+  if (unreachable) hostUnreachable = true
+  add('versioned-json', false, errorDetail(error), { unreachable })
 }
 
 // 2. settings API: fields + effective values
 try {
   const { body } = await get(`${dashboard}/settings/${version}`, 'application/json')
   const payload = JSON.parse(body)
+  settingsValues = payload?.values ?? null
   const fields = Array.isArray(payload.fields) ? payload.fields.length : 0
   const hasWeights = payload.values && typeof payload.values['weights.static'] !== 'undefined'
   add(
@@ -61,7 +103,7 @@ try {
     `${fields} field(s), weights.static=${payload.values?.['weights.static']}`,
   )
 } catch (error) {
-  add('settings-api', false, error instanceof Error ? error.message : String(error))
+  add('settings-api', false, errorDetail(error), { unreachable: unreachableError(error) })
 }
 
 // 3. the board HTML carries the reporting sections
@@ -77,7 +119,7 @@ try {
   )
   add('board-sections', sections.length >= 3, `found ${sections.length}/4: ${sections.join(', ')}`)
 } catch (error) {
-  add('board-sections', false, error instanceof Error ? error.message : String(error))
+  add('board-sections', false, errorDetail(error), { unreachable: unreachableError(error) })
 }
 
 // 4. the settings page renders the fields
@@ -93,7 +135,7 @@ try {
   )
   add('config-page', fields.length === 4, `found ${fields.length}/4 field(s)`)
 } catch (error) {
-  add('config-page', false, error instanceof Error ? error.message : String(error))
+  add('config-page', false, errorDetail(error), { unreachable: unreachableError(error) })
 }
 
 // 5. per-turn boards on disk (only meaningful when the generation is live)
@@ -113,7 +155,7 @@ try {
     add('turn-boards', true, `${turns.length} board(s), newest ${turns.sort().at(-1)}`)
   }
 } catch (error) {
-  add('turn-boards', false, error instanceof Error ? error.message : String(error))
+  add('turn-boards', false, errorDetail(error), { unreachable: hostUnreachable || unreachableError(error) })
 }
 
 // 6. the report contract itself: both aliases agree and the numbers are sane
@@ -121,37 +163,42 @@ try {
   const canonical = JSON.parse((await get(`${dashboard}/data`, 'application/json')).body)
   const versioned = JSON.parse((await get(`${dashboard}/data/${version}`, 'application/json')).body)
   const sameLoads = canonical.totals?.invocations === versioned.totals?.invocations
+  const sameShape = Object.keys(canonical).sort().join(',') === Object.keys(versioned).sort().join(',')
   const percent = Object.values(versioned.scoring?.weightsPercent ?? {}) as number[]
   const sum = percent.reduce((a, b) => a + b, 0)
   const withCi = (versioned.skills ?? []).filter((skill: Json) => skill.score?.ci).length
   const scored = (versioned.skills ?? []).length
-  const ok = sameLoads && percent.length === 4 && sum === 100
+  const ok = sameLoads && sameShape && percent.length === 4 && sum === 100
   add(
     'report-contract',
     ok,
-    `canonical=versioned:${sameLoads}, weights sum ${sum}, ${withCi}/${scored} skill(s) with a 95% interval`,
+    `canonical=versioned:${sameLoads}, shape:${sameShape}, weights sum ${sum}, ${withCi}/${scored} skill(s) with a 95% interval`,
   )
 } catch (error) {
-  add('report-contract', false, error instanceof Error ? error.message : String(error))
+  add('report-contract', false, errorDetail(error), { unreachable: hostUnreachable || unreachableError(error) })
 }
 
 // 7. snapshots on disk for the data dir the host reports
-try {
-  const snapshot = JSON.parse(
-    await readFile(path.join(report?.dataDir ?? '/nonexistent', 'reports', 'latest.json'), 'utf8'),
-  )
-  add(
-    'latest-snapshot',
-    true,
-    `${report?.dataDir}/reports/latest.json: ${(snapshot.skills ?? []).length} skill(s), ${(snapshot.runs ?? []).length} run(s)`,
-  )
-} catch (error) {
-  const skills = Array.isArray(report?.skills) ? report.skills : []
-  const invocations = Number(report?.totals?.invocations ?? 0)
-  if (skills.length === 0 && invocations === 0) {
-    add('latest-snapshot', true, 'no snapshot yet — load a skill and re-run', { skipped: true })
-  } else {
-    add('latest-snapshot', false, error instanceof Error ? error.message : String(error))
+if (settingsValues && settingsValues.reportOnTurnEnd === false) {
+  add('latest-snapshot', true, 'snapshots disabled (reportOnTurnEnd=false)', { skipped: true })
+} else {
+  try {
+    const snapshot = JSON.parse(
+      await readFile(path.join(report?.dataDir ?? '/nonexistent', 'reports', 'latest.json'), 'utf8'),
+    )
+    add(
+      'latest-snapshot',
+      true,
+      `${report?.dataDir}/reports/latest.json: ${(snapshot.skills ?? []).length} skill(s), ${(snapshot.runs ?? []).length} run(s)`,
+    )
+  } catch (error) {
+    const skills = Array.isArray(report?.skills) ? report.skills : []
+    const invocations = Number(report?.totals?.invocations ?? 0)
+    if (skills.length === 0 && invocations === 0) {
+      add('latest-snapshot', true, 'no snapshot yet — load a skill and re-run', { skipped: true })
+    } else {
+      add('latest-snapshot', false, errorDetail(error))
+    }
   }
 }
 
@@ -167,6 +214,8 @@ add('manual:turn-strip', true, 'load a skill in a turn; its result strip shows s
 })
 
 const failed = rows.filter((row) => !row.ok && !row.manual)
+const unreachable = failed.filter((row) => row.unreachable)
+const onlyUnreachable = failed.length > 0 && unreachable.length > 0 && failed.every((row) => row.unreachable === true)
 console.log(`dsh-skill-eval verify — ${displayBaseUrl(base)} (version ${version})`)
 for (const row of rows) {
   const state = row.manual ? 'INFO' : row.skipped ? 'SKIP' : row.ok ? 'PASS' : 'FAIL'
@@ -174,7 +223,14 @@ for (const row of rows) {
 }
 console.log('')
 if (failed.length > 0) {
-  console.log(`FAIL (${failed.length}) — restart DeepSeek Harness if versioned-json reports text/html.`)
+  if (onlyUnreachable) {
+    console.log(`UNREACHABLE (${failed.length}) — ${UNREACHABLE_HINT}`)
+  } else {
+    const stale = failed.some((row) => /text\/html|HTTP 404|route missing|older plugin generation/i.test(row.detail))
+    console.log(
+      `FAIL (${failed.length}) — ${stale ? 'restart DeepSeek Harness if versioned-json reports text/html.' : 'check the failed rows above.'}`,
+    )
+  }
   process.exit(1)
 }
 const checks = rows.filter((row) => !row.manual).length

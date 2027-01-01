@@ -83,6 +83,13 @@ const sources = [
   'client.js',
   ...(await readdir(path.join(root, 'lib'))).filter((name) => name.endsWith('.js')).map((name) => `lib/${name}`),
 ]
+try {
+  for (const name of await readdir(path.join(root, 'scripts'))) {
+    if (name.endsWith('.mjs')) sources.push(`scripts/${name}`)
+  }
+} catch {
+  // source checkout without built scripts; nothing to scan there
+}
 const missingImports = []
 for (const source of sources) {
   const text = await readFile(path.join(root, source), 'utf8')
@@ -185,10 +192,26 @@ add(
 )
 const bins = manifest.bin ?? {}
 const binScripts = Object.values(bins) as string[]
-const binsExist =
-  ['dsh-skill-eval-verify', 'dsh-skill-eval-doctor', 'dsh-skill-eval-accept'].every((name) => name in bins) &&
-  (await Promise.all(binScripts.map((script) => exists(script.replace(/^\.\//, ''))))).every(Boolean)
-add('bin-complete', binsExist, Object.keys(bins).join(', ') || 'no bins')
+const requiredBins = [
+  'dsh-skill-eval-verify',
+  'dsh-skill-eval-doctor',
+  'dsh-skill-eval-accept',
+  'dsh-skill-eval-export',
+  'dsh-skill-eval-trigger',
+]
+const missingBins = requiredBins.filter((name) => !(name in bins))
+const scriptChecks = await Promise.all(
+  binScripts.map(async (script) => ({ script, ok: await exists(script.replace(/^\.\//, '')) })),
+)
+const brokenScripts = scriptChecks.filter((item) => !item.ok).map((item) => item.script)
+const binsExist = missingBins.length === 0 && brokenScripts.length === 0
+add(
+  'bin-complete',
+  binsExist,
+  binsExist
+    ? Object.keys(bins).join(', ')
+    : `missing ${missingBins.join(', ') || 'no required bin names'}; missing script files: ${brokenScripts.join(', ') || 'none'}`,
+)
 add(
   'release-script',
   typeof manifest.scripts?.['release:check'] === 'string',
@@ -211,6 +234,10 @@ if (process.argv.includes('--release')) {
         'package/locale/en.json',
         'package/locale/zh.json',
         'package/scripts/doctor.mjs',
+        'package/scripts/accept.mjs',
+        'package/scripts/verify-live.mjs',
+        'package/scripts/export.mjs',
+        'package/scripts/trigger.mjs',
       ]
       const missing = required.filter((entry) => !entries.includes(entry))
       const hasLib = entries.some((entry) => entry.startsWith('package/lib/') && entry.endsWith('.js'))

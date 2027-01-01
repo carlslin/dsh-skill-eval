@@ -149,3 +149,45 @@ test('validity does not blame minSamples when CI is disabled (resamples = 0)', (
     'must not claim sample count is below minSamples when provisional is false and resamples is 0',
   )
 })
+
+test('validity counts only skills without a CI, not provisional skills that have one', () => {
+  const validity = buildValidity({
+    scoring: { minSamples: 3, resamples: 200 },
+    skills: [
+      {
+        skill: 'with-ci',
+        score: { total: 80, ci: { low: 70, high: 90 }, provisional: true },
+        advice: [],
+      },
+      {
+        skill: 'no-ci',
+        score: { total: 70, ci: null, provisional: true },
+        advice: [],
+      },
+    ],
+  })
+  assert.equal(validity.coverage.withCI, 1)
+  assert.equal(validity.coverage.provisional, 2)
+  const line = validity.cannotSay.find((item) => /no interval/.test(item))
+  assert.ok(line)
+  assert.match(line, /^1 skill\(s\) have no interval/)
+  assert.doesNotMatch(line, /^2 skill/)
+})
+
+test('validity does not blame minSamples for a non-provisional skill without a CI', () => {
+  const validity = buildValidity({
+    scoring: { minSamples: 1, resamples: 200 },
+    skills: [
+      {
+        skill: 'with-ci',
+        score: { total: 80, ci: { low: 70, high: 90 }, provisional: false },
+        advice: [],
+      },
+      { skill: 'no-ci', score: { total: 70, ci: null, provisional: false }, advice: [] },
+    ],
+  })
+  const line = validity.cannotSay.find((item) => /no interval/.test(item))
+  assert.ok(line)
+  assert.match(line, /^1 skill\(s\) have no interval/)
+  assert.doesNotMatch(line, /n < 1|provisional/)
+})

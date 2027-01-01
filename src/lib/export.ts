@@ -38,7 +38,10 @@ export function reportRows(report: Report): Array<Record<string, string | number
 
 function cell(value: unknown): string {
   if (value === null || value === undefined) return ''
-  const text = String(value)
+  let text = String(value)
+  // Spreadsheet formula injection: neutralise text cells that start with a
+  // formula/control prefix. Numeric negatives stay numeric.
+  if (typeof value === 'string' && (/^[\t\r]/.test(text) || /^[ \t\r]*[=+\-@]/.test(text))) text = "'" + text
   return /[",\n\r]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text
 }
 

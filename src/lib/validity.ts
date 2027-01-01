@@ -12,7 +12,8 @@ import type { Advice, Severity } from './types.ts'
 /** The report fields validity reads; kept structural so report.ts can call it while it is still building. */
 export interface ValidityInput {
   skills?: Array<{
-    score?: { ci?: unknown; provisional?: boolean } | null
+    skill?: string
+    score?: { total?: number | null; ci?: unknown; provisional?: boolean } | null
     advice?: Advice[]
     exploration?: unknown
     modelMix?: Array<{ model?: string; loads?: number }> | null
@@ -33,6 +34,9 @@ export function buildValidity(report: ValidityInput | null | undefined, options:
 
   const withCI = skills.filter((entry) => entry?.score?.ci).length
   const provisional = skills.filter((entry) => entry?.score?.provisional).length
+  const withoutCI = skills.filter((entry) => !entry?.score?.ci)
+  const noCIProvisional = withoutCI.filter((entry) => entry?.score?.provisional).length
+  const noCIOther = withoutCI.length - noCIProvisional
   const ranked = report?.ranking?.significant
   const adviceCounts: Record<Severity, number> = { critical: 0, warning: 0, info: 0 }
   for (const entry of skills) {
@@ -77,13 +81,18 @@ export function buildValidity(report: ValidityInput | null | undefined, options:
   if (withCI > 0) canSay.push(`95% intervals for ${withCI} skill(s) (bootstrap resamples: ${resamples ?? 'unknown'})`)
   if (ranked === false) canSay.push('at least two skills are a statistical tie')
   if (ledger.accept > 0) canSay.push(`${ledger.accept} edit(s) screened and accepted before applying`)
-  if (withCI < skills.length) {
+  if (withoutCI.length > 0) {
     if (resamples === 0) {
-      cannotSay.push(`${skills.length - withCI} skill(s) have no interval (intervals disabled: ciResamples = 0)`)
-    } else if (provisional > 0) {
-      cannotSay.push(`${provisional} skill(s) have no interval yet (n < ${minSamples}) — their score is provisional`)
+      cannotSay.push(`${withoutCI.length} skill(s) have no interval (intervals disabled: ciResamples = 0)`)
     } else {
-      cannotSay.push(`${skills.length - withCI} skill(s) have no interval yet (insufficient bootstrap resamples)`)
+      if (noCIProvisional > 0) {
+        cannotSay.push(
+          `${noCIProvisional} skill(s) have no interval yet (n < ${minSamples}) — their score is provisional`,
+        )
+      }
+      if (noCIOther > 0) {
+        cannotSay.push(`${noCIOther} skill(s) have no interval yet (insufficient bootstrap resamples)`)
+      }
     }
   }
   if (skills.length < 3) cannotSay.push('too few skills to estimate a ranking or a cross-skill baseline')
@@ -125,13 +134,16 @@ export function buildValidity(report: ValidityInput | null | undefined, options:
   if (withCI > 0) canSayZh.push(`${withCI} 个技能的 95% 区间（bootstrap 重采样：${resamples ?? '未知'}）`)
   if (ranked === false) canSayZh.push('至少两个技能在统计上打平')
   if (ledger.accept > 0) canSayZh.push(`${ledger.accept} 项改动在应用前经过审查并被接受`)
-  if (withCI < skills.length) {
+  if (withoutCI.length > 0) {
     if (resamples === 0) {
-      cannotSayZh.push(`${skills.length - withCI} 个技能没有区间（区间计算已关闭：ciResamples = 0）`)
-    } else if (provisional > 0) {
-      cannotSayZh.push(`${provisional} 个技能还没有区间（样本 < ${minSamples}），分数是临时值`)
+      cannotSayZh.push(`${withoutCI.length} 个技能没有区间（区间计算已关闭：ciResamples = 0）`)
     } else {
-      cannotSayZh.push(`${skills.length - withCI} 个技能还没有区间（有效 bootstrap 重采样不足）`)
+      if (noCIProvisional > 0) {
+        cannotSayZh.push(`${noCIProvisional} 个技能还没有区间（样本 < ${minSamples}），分数是临时值`)
+      }
+      if (noCIOther > 0) {
+        cannotSayZh.push(`${noCIOther} 个技能还没有区间（有效 bootstrap 重采样不足）`)
+      }
     }
   }
   if (skills.length < 3) cannotSayZh.push('技能太少，无法估计排名或跨技能基线')

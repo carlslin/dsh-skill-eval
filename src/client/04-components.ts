@@ -1,4 +1,7 @@
 // ------------------------------------------------------------- components
+const FOCUSABLE_SELECTOR =
+  'button,[href],input,select,textarea,summary,audio[controls],video[controls],[contenteditable]:not([contenteditable="false"]),[tabindex]:not([tabindex="-1"])'
+
 function svgIcon(size: number | undefined, children: ReactNode) {
   const s = size || 14
   return h(

@@ -55,6 +55,15 @@ const SETTINGS_FIXTURE = {
   values: { 'weights.static': 0.3, minSamples: 3, adviceNoiseFloor: true },
 }
 
+const jsonResponse = (body: unknown, status = 200) => ({
+  ok: status >= 200 && status < 300,
+  status,
+  headers: { get: () => 'application/json' },
+  async json() {
+    return body
+  },
+})
+
 const REPORT = {
   generatedAt: '2026-11-14T10:00:00.000Z',
   dataDir: '/Users/adams/.dsh/skill-eval/default',
@@ -326,6 +335,7 @@ async function mountClient(options: Fake = {}, overrides: Fake = {}) {
     const target = String(url)
     fetched.push(target)
     const method = String((init && init.method) || 'GET').toUpperCase()
+    if (typeof options.fetch === 'function') return options.fetch(target, init, method)
     if (options.failFetch) throw new Error('boom')
     if (options.hangFetch) return new Promise(() => {})
     if (options.versionedMissing && !target.endsWith('/data')) {
@@ -2420,4 +2430,293 @@ test('P1-4 & P2-06 UI: failed catalog scan, both security counts, omitted note, 
     false,
     'missing promptHint must not match privacy preset',
   )
+})
+
+test('a range switch during an in-flight report refresh queues the current range URL', async () => {
+  const pending: Array<() => void> = []
+  const { window, registrations, fetched, React } = await mountClient({
+    fetch: (url: string) => {
+      if (url.includes('/settings')) return Promise.resolve(jsonResponse(SETTINGS_FIXTURE))
+      return new Promise((resolve) => {
+        pending.push(() => resolve(jsonResponse(REPORT)))
+      })
+    },
+  })
+  const Panel = registrations.find((item) => item.registration.name === 'main').Component
+  const { host, root } = createHost(window, { height: '800px' })
+  await act(async () => {
+    root.render(React.createElement(Panel))
+  })
+  assert.ok(await waitFor(() => pending.length === 1, 500), 'initial report request started')
+  const seven = [...host.querySelectorAll('.sev-filterbar .sev-chip')].find((node) => node.textContent === '7 天')
+  assert.ok(seven, '7d chip exists')
+  await act(async () => {
+    seven.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  })
+  assert.equal(pending.length, 1, 'the second request must wait for the in-flight one')
+  await act(async () => {
+    pending[0]()
+  })
+  assert.ok(await waitFor(() => pending.length === 2, 500), 'queued refresh starts after the first settles')
+  assert.ok(
+    fetched.some((url) => url.includes('/skill-eval/data') && url.includes('sinceDays=7')),
+    'queued refresh must carry the current range: ' + fetched.join(','),
+  )
+  await act(async () => {
+    pending[1]()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  })
+  await act(async () => {
+    root.unmount()
+  })
+})
+
+test('a settings save during an in-flight report fetch queues a post-save refresh', async () => {
+  const pending: Array<() => void> = []
+  const { window, registrations, fetched, React } = await mountClient({
+    fetch: (url: string, init?: RequestInit, method?: string) => {
+      if (url.includes('/settings')) {
+        if (method === 'POST') {
+          const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+          return Promise.resolve(
+            jsonResponse({ saved: true, errors: [], values: { ...SETTINGS_FIXTURE.values, ...body } }),
+          )
+        }
+        return Promise.resolve(jsonResponse(SETTINGS_FIXTURE))
+      }
+      return new Promise((resolve) => {
+        pending.push(() => resolve(jsonResponse(REPORT)))
+      })
+    },
+  })
+  const Panel = registrations.find((item) => item.registration.name === 'main').Component
+  const Config = registrations.find((item) => item.registration.name === 'plugins.bundle.config').Component
+  const { root: panelRoot } = createHost(window, { height: '800px' })
+  const { host: cfgHost, root: cfgRoot } = createHost(window, { height: '800px' })
+  await act(async () => {
+    panelRoot.render(React.createElement(Panel))
+  })
+  assert.ok(await waitFor(() => pending.length === 1, 500), 'initial report request started')
+  await act(async () => {
+    cfgRoot.render(React.createElement(Config, { view: 'page' }))
+  })
+  assert.ok(await waitFor(() => Boolean(cfgHost.querySelector('.sev-presets')), 500), 'settings form loaded')
+  const fast = [...cfgHost.querySelectorAll('.sev-presets .sev-chip')].find((node) =>
+    (node.textContent || '').includes('快速迭代'),
+  )
+  assert.ok(fast, 'fast preset exists')
+  await act(async () => {
+    fast.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  })
+  const save = [...cfgHost.querySelectorAll('button')].find((node) => /保存/.test(node.textContent || ''))
+  assert.ok(save, 'save button exists')
+  await act(async () => {
+    save.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  })
+  assert.ok(await waitFor(() => /已保存/.test(cfgHost.textContent || ''), 500), 'settings POST completed')
+  assert.equal(pending.length, 1, 'no parallel report request')
+  await act(async () => {
+    pending[0]()
+  })
+  assert.ok(await waitFor(() => pending.length === 2, 500), 'post-save refresh starts after the first settles')
+  assert.ok(
+    fetched.some((url) => url.includes('/settings')),
+    'settings POST was sent',
+  )
+  await act(async () => {
+    pending[1]()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  })
+  await act(async () => {
+    cfgRoot.unmount()
+    panelRoot.unmount()
+  })
+})
+
+test('a stale model filter is cleared when a refresh no longer contains that model', async () => {
+  const twoModels = {
+    ...REPORT,
+    skills: [
+      { ...REPORT.skills[0], stats: { ...REPORT.skills[0].stats, models: { alpha: 2, beta: 1 } } },
+      { ...REPORT.skills[1], stats: { ...REPORT.skills[1].stats, models: { alpha: 1 } } },
+    ],
+  }
+  const onlyGamma = {
+    ...twoModels,
+    generatedAt: '2026-11-15T10:00:00.000Z',
+    skills: [{ ...twoModels.skills[0], stats: { ...twoModels.skills[0].stats, models: { gamma: 1 } } }],
+  }
+  const { window, registrations, React } = await mountClient({ reportSequence: [twoModels, onlyGamma] })
+  const Panel = registrations.find((item) => item.registration.name === 'main').Component
+  const { host, root } = createHost(window, { height: '800px' })
+  await act(async () => {
+    root.render(React.createElement(Panel))
+  })
+  assert.ok(await waitFor(() => Boolean(host.querySelector('.sev-card')), 500), 'board loaded')
+  const select = [...host.querySelectorAll('select')].find((node) => node.getAttribute('aria-label') === '全部模型')
+  assert.ok(select, 'model filter select appears with two models')
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value')?.set
+    assert.ok(setter)
+    setter.call(select, 'beta')
+    select.dispatchEvent(new window.Event('change', { bubbles: true }))
+  })
+  await act(async () => {
+    const seven = [...host.querySelectorAll('.sev-filterbar .sev-chip')].find((node) => node.textContent === '7 天')
+    assert.ok(seven)
+    seven.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  })
+  assert.ok(
+    await waitFor(() => {
+      const text = host.textContent || ''
+      return (
+        host.querySelectorAll('.sev-card-list .sev-card').length === 1 &&
+        /pdf-tools/.test(text) &&
+        !/没有匹配的技能/.test(text)
+      )
+    }, 800),
+    'the refreshed skill must remain visible after the stale model filter is cleared',
+  )
+  await act(async () => {
+    root.unmount()
+  })
+})
+
+test('overlay focus trap includes native summary stops and wraps Tab', async () => {
+  const advice = [
+    { id: 'a', severity: 'warning', dimension: 'static', title: 'A', evidence: 'e', fix: 'f' },
+    { id: 'b', severity: 'warning', dimension: 'static', title: 'B', evidence: 'e', fix: 'f' },
+    { id: 'c', severity: 'warning', dimension: 'static', title: 'C', evidence: 'e', fix: 'f' },
+    { id: 'd', severity: 'info', dimension: 'static', title: 'D', evidence: 'e', fix: 'f' },
+  ]
+  const report = {
+    ...REPORT,
+    skills: [{ ...REPORT.skills[0], advice, topAdvice: advice.slice(0, 3) }],
+  }
+  const { window, registrations, React } = await mountClient({ popup: true, report })
+  const Footer = registrations.find((item) => item.registration.name === 'sidebar.footer.action').Component
+  const Overlay = registrations.find((item) => item.registration.name === 'shell.overlay').Component
+  const { host, root } = createHost(window, { height: '800px' })
+  await act(async () => {
+    root.render(React.createElement(React.Fragment, null, React.createElement(Footer), React.createElement(Overlay)))
+  })
+  const opener = host.querySelector('button.sev-btn')
+  assert.ok(opener)
+  await act(async () => {
+    opener.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  })
+  assert.ok(await waitFor(() => Boolean(host.querySelector('[role="dialog"]')), 500), 'overlay opened')
+  assert.ok(await waitFor(() => Boolean(host.querySelector('.sev-card-details summary')), 500), 'summary rendered')
+  const dialog = host.querySelector('[role="dialog"]') as HTMLElement
+  const summaries = [...dialog.querySelectorAll('summary')]
+  const last = summaries[summaries.length - 1]
+  last.focus()
+  assert.equal(window.document.activeElement, last)
+  const ev = new window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+  await act(async () => {
+    dialog.dispatchEvent(ev)
+  })
+  assert.equal(ev.defaultPrevented, true, 'Tab from the last summary must be trapped')
+  assert.ok(dialog.contains(window.document.activeElement), 'focus must stay inside the dialog')
+  assert.notEqual(window.document.activeElement, last)
+  await act(async () => {
+    root.unmount()
+  })
+})
+
+test('overlay copy for agent uses the active language', async () => {
+  const { window, registrations, React } = await mountClient({ popup: true, locale: 'en' })
+  const Footer = registrations.find((item) => item.registration.name === 'sidebar.footer.action').Component
+  const Overlay = registrations.find((item) => item.registration.name === 'shell.overlay').Component
+  const copied: string[] = []
+  window.document.execCommand = (command: string) => {
+    if (command === 'copy') {
+      const area = window.document.querySelector('textarea')
+      copied.push(area ? area.value : '')
+    }
+    return true
+  }
+  const { host, root } = createHost(window, { height: '800px' })
+  await act(async () => {
+    root.render(React.createElement(React.Fragment, null, React.createElement(Footer), React.createElement(Overlay)))
+  })
+  const opener = host.querySelector('button.sev-btn')
+  assert.ok(opener)
+  await act(async () => {
+    opener.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  })
+  assert.ok(await waitFor(() => Boolean(host.querySelector('[role="dialog"]')), 500), 'overlay opened')
+  assert.ok(await waitFor(() => Boolean(host.querySelector('.sev-card')), 500), 'report loaded')
+  const copy = [...host.querySelectorAll('[role="dialog"] button')].find((node) =>
+    /Copy for agent/.test(node.textContent || ''),
+  )
+  assert.ok(copy, 'overlay copy button exists')
+  await act(async () => {
+    copy.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  })
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  })
+  assert.equal(copied.length, 1)
+  assert.equal(copied[0].split('\n')[0], '# Skill eval')
+  await act(async () => {
+    root.unmount()
+  })
+})
+
+test('the turn strip retries for an index-shaped turn', async () => {
+  const older = { ...REPORT, turnLoads: [] }
+  const { window, registrations, React } = await mountClient({ reportSequence: [older, REPORT] })
+  const TurnCard = registrations.find((item) => item.registration.name === 'conversation.chat.turnTail').Component
+  const { host, root } = createHost(window)
+  await act(async () => {
+    root.render(
+      React.createElement(TurnCard, {
+        sessionId: 'session-abc',
+        turn: { index: 2, status: 'closed' },
+        useChat: (selector: Fake) => selector({ nodes: new Map() }),
+      }),
+    )
+  })
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 60))
+  })
+  assert.match(host.textContent || '', /pdf-tools/)
+  await act(async () => {
+    root.unmount()
+  })
+})
+
+test('native settings open-in-browser uses the custom dashboardPath hint from the settings payload', async () => {
+  const settings = {
+    ...SETTINGS_FIXTURE,
+    pages: {
+      board: '/skill-metrics/board/9.9.9',
+      config: '/skill-metrics/board/9.9.9/config',
+    },
+  }
+  const { window, registrations, React } = await mountClient({ settings })
+  const Config = registrations.find((item) => item.registration.name === 'plugins.bundle.config').Component
+  const opened: unknown[][] = []
+  window.open = ((...args: unknown[]) => {
+    opened.push(args)
+    return null
+  }) as typeof window.open
+  const { host, root } = createHost(window)
+  await act(async () => {
+    root.render(React.createElement(Config, { view: 'page' }))
+  })
+  assert.ok(await waitFor(() => Boolean(host.querySelector('.sev-presets')), 500), 'settings loaded')
+  const open = [...host.querySelectorAll('button')].find((node) =>
+    /在网页里打开|Open in browser/.test(node.textContent || ''),
+  )
+  assert.ok(open, 'open web button exists')
+  await act(async () => {
+    open.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  })
+  assert.equal(opened.length, 1)
+  assert.equal(opened[0][0], 'http://127.0.0.1:50403/skill-metrics/board/9.9.9/config')
+  await act(async () => {
+    root.unmount()
+  })
 })

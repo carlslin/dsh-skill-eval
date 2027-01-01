@@ -44,6 +44,7 @@ export async function handleSkillEvalCommand(
   cfg: Record<string, unknown>,
   rawInput: string,
   deps: CommandDeps,
+  scope?: unknown,
 ): Promise<CommandResult> {
   try {
     const { keyword, rest, target } = parseSkillEvalInput(rawInput)
@@ -52,6 +53,7 @@ export async function handleSkillEvalCommand(
       moduleVersion: deps.moduleVersion,
       diagnostics: deps.diagnostics,
     }
+    const readOptions = scope === undefined ? {} : { scope }
     if (keyword === 'help' || keyword === '-h' || keyword === '--help') {
       return {
         kind: 'success',
@@ -89,7 +91,7 @@ export async function handleSkillEvalCommand(
       }
     }
     if (keyword === 'trigger-draft') {
-      const report = await analyzer.build()
+      const report = await analyzer.build(readOptions)
       const cases = suggestTriggerCases(report.skills ?? [])
       return {
         kind: 'success',
@@ -97,17 +99,22 @@ export async function handleSkillEvalCommand(
       }
     }
     if (keyword === 'accept' || keyword === 'doctor') {
-      const report = await analyzer.build()
+      const report = await analyzer.build(readOptions)
       const files = await acceptanceFiles(
         analyzer.store,
         (file: string) => import('node:fs/promises').then((fs) => fs.readFile(file, 'utf8')),
         cfg.reportDir ? String(cfg.reportDir) : path.join(analyzer.store.dir, 'reports'),
       )
-      const acceptance = checkInProcessReport(report, { version: deps.moduleVersion ?? 'unknown', files })
+      // The in-process command has the live switches in hand; mirror the
+      // external CLI's snapshot-disabled SKIP instead of failing on absent files.
+      const acceptance = checkInProcessReport(report, {
+        version: deps.moduleVersion ?? 'unknown',
+        files: { ...files, snapshotsEnabled: cfg.reportOnTurnEnd !== false },
+      })
       return { kind: 'success', text: '\n' + renderAcceptance(acceptance) + '\n' }
     }
     if (keyword === 'history' || keyword === 'impact') {
-      const text = await runReport(analyzer, { view: keyword, skill: rest }, cfg, reportDeps)
+      const text = await runReport(analyzer, { view: keyword, skill: rest }, cfg, reportDeps, scope)
       return { kind: 'success', text: `\n${text}\n` }
     }
     if (keyword === 'config') {
@@ -127,31 +134,31 @@ export async function handleSkillEvalCommand(
       return { kind: 'success', text: `\n${lines.join('\n')}\n` }
     }
     if (keyword === 'catalog' || keyword === 'unused') {
-      const text = await runReport(analyzer, { view: 'catalog' }, cfg, reportDeps)
+      const text = await runReport(analyzer, { view: 'catalog' }, cfg, reportDeps, scope)
       return { kind: 'success', text: `\n${text}\n` }
     }
     if (keyword === 'turns' || keyword === 'boards') {
-      const text = await runReport(analyzer, { view: 'turns' }, cfg, reportDeps)
+      const text = await runReport(analyzer, { view: 'turns' }, cfg, reportDeps, scope)
       return { kind: 'success', text: `\n${text}\n` }
     }
     if (keyword === 'dev' || keyword === 'diagnostics') {
-      const text = await runReport(analyzer, { view: 'dev' }, cfg, reportDeps)
+      const text = await runReport(analyzer, { view: 'dev' }, cfg, reportDeps, scope)
       return { kind: 'success', text: `\n${text}\n` }
     }
     if (keyword === 'validity' || keyword === 'valid') {
-      const text = await runReport(analyzer, { view: 'validity' }, cfg, reportDeps)
+      const text = await runReport(analyzer, { view: 'validity' }, cfg, reportDeps, scope)
       return { kind: 'success', text: `\n${text}\n` }
     }
     if (keyword === 'loop') {
       if (rest.toLowerCase() === 'all') {
-        const text = await runReport(analyzer, { view: 'loop', all: true }, cfg, reportDeps)
+        const text = await runReport(analyzer, { view: 'loop', all: true }, cfg, reportDeps, scope)
         return { kind: 'success', text: `\n${text}\n` }
       }
-      const text = await runReport(analyzer, { view: 'loop', skill: rest || undefined }, cfg, reportDeps)
+      const text = await runReport(analyzer, { view: 'loop', skill: rest || undefined }, cfg, reportDeps, scope)
       return { kind: 'success', text: `\n${text}\n` }
     }
     const view = ['mcp', 'runs', 'standard'].includes(keyword) ? keyword : undefined
-    const text = await runReport(analyzer, view ? { view } : { skill: target || undefined }, cfg, reportDeps)
+    const text = await runReport(analyzer, view ? { view } : { skill: target || undefined }, cfg, reportDeps, scope)
     return { kind: 'success', text: `\n${text}\n` }
   } catch (error) {
     return {
@@ -175,7 +182,13 @@ export function registerSkillEvalCommand(
         description: 'show the skill execution report (scores, grades and cited fixes)',
         input: { hint: '[skill | loop | mcp | runs | validity | reset <skill> | help]' },
         async handler(invocation: Host) {
-          return handleSkillEvalCommand(analyzer, cfg, String(invocation.rawInput ?? '').trim(), getDeps())
+          return handleSkillEvalCommand(
+            analyzer,
+            cfg,
+            String(invocation.rawInput ?? '').trim(),
+            getDeps(),
+            invocation.agent,
+          )
         },
       })
       return () => {

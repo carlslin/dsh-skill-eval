@@ -231,9 +231,7 @@ function BoardPanel() {
   const trapFocus = (event: import('react').KeyboardEvent<HTMLElement>) => {
     if (event.key !== 'Tab') return
     const root = event.currentTarget
-    const focusable = [
-      ...root.querySelectorAll<HTMLElement>('button,[href],input,select,textarea,[tabindex]:not([tabindex="-1"])'),
-    ].filter(
+    const focusable = [...root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)].filter(
       (node) =>
         !(node as HTMLButtonElement).disabled &&
         !node.hidden &&
@@ -272,13 +270,19 @@ function BoardPanel() {
   const allModels = [
     ...new Set(skills.flatMap((entry) => Object.keys((entry.stats && entry.stats.models) || {}))),
   ].sort()
+  const hasSelectedModel = Boolean(modelFilter && allModels.includes(modelFilter))
+  const activeModelFilter = hasSelectedModel ? modelFilter : ''
+  useEffect(() => {
+    if (!data || !modelFilter || hasSelectedModel) return
+    store.set((current) => (current.modelFilter === modelFilter ? { ...current, modelFilter: '' } : current))
+  }, [data, modelFilter, hasSelectedModel])
   const needle = query.trim().toLowerCase()
   const visibleSkills = skills
     .filter(
       (entry) =>
         (!onlyActionable || hasFix(entry)) &&
         (!hideProvisional || !(entry.score && entry.score.provisional)) &&
-        (!modelFilter || Boolean(entry.stats && entry.stats.models && modelFilter in entry.stats.models)) &&
+        (!activeModelFilter || Boolean(entry.stats && entry.stats.models && activeModelFilter in entry.stats.models)) &&
         (needle.length === 0 ||
           String(entry.skill ?? '')
             .toLowerCase()
@@ -532,7 +536,7 @@ function BoardPanel() {
                   {
                     className: 'sev-select',
                     'aria-label': t.modelAll,
-                    value: modelFilter,
+                    value: activeModelFilter,
                     onChange: (event: import('react').ChangeEvent<HTMLSelectElement>) => {
                       const value = event.target.value
                       store.set((current) => ({ ...current, modelFilter: value }))
@@ -598,8 +602,8 @@ function BoardPanel() {
             skills: visibleSkills,
             models: (() => {
               const head = allModels.slice(0, 6)
-              if (modelFilter && !head.includes(modelFilter) && allModels.includes(modelFilter)) {
-                return [...head.slice(0, 5), modelFilter]
+              if (activeModelFilter && !head.includes(activeModelFilter) && allModels.includes(activeModelFilter)) {
+                return [...head.slice(0, 5), activeModelFilter]
               }
               return head
             })(),

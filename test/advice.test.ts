@@ -629,3 +629,59 @@ test('zero-call windows do not inflate sample count for post-load-errors critica
   const rule = byId(advice, 'post-load-errors')
   assert.ok(rule === undefined || rule.severity !== 'critical', '1 failed call + 7 empty windows must not be critical')
 })
+
+test('body-too-long fires for any body over the 500-line guidance', () => {
+  const summary = {
+    name: 'longish',
+    description: 'Use when the user needs a sufficiently long description for this authoring advice probe.',
+  }
+  const content =
+    '# T\n\n## Steps\n\n' + Array.from({ length: 600 }, (_, index) => `line ${index}`).join('\n') + '\n```\ncode\n```\n'
+  const profile = staticProfile(summary, { content })
+  assert.ok(profile)
+  const compact = profile.checks.find((check) => check.id === 'body-compact')
+  assert.ok(compact && typeof compact.fraction === 'number')
+  assert.ok(compact.fraction < 1 && compact.fraction > 0.5)
+  const ids = buildAdvice({
+    stats: aggregate([]),
+    static: profile,
+    score: { dimensions: {} },
+    minSamples: 1,
+  }).map((item) => item.id)
+  assert.ok(ids.includes('body-too-long'), ids.join(','))
+})
+
+test('a slow MCP server needs more than one call before warning', () => {
+  const single = buildMcpAdvice([{ server: 'ctx', calls: 1, errors: 0, p50Ms: 9000, p95Ms: 9000, tools: [] }])
+  assert.equal(
+    single.some((item) => item.id === 'mcp-server-slow'),
+    false,
+  )
+  const repeated = buildMcpAdvice([{ server: 'ctx', calls: 2, errors: 0, p50Ms: 9000, p95Ms: 9000, tools: [] }])
+  assert.equal(
+    repeated.some((item) => item.id === 'mcp-server-slow'),
+    true,
+  )
+})
+
+test('edit-unmeasured fires when both sides have enough loads but intervals overlap', () => {
+  const stats = aggregate([sample(), sample(), sample()])
+  const advice = buildAdvice({
+    stats,
+    static: null,
+    score: { dimensions: {} },
+    minSamples: 3,
+    editImpact: {
+      before: { score: 80, loads: 4 },
+      after: { score: 82, loads: 4 },
+      delta: 2,
+      significant: false,
+      direction: 'insufficient',
+      dimension: 'static',
+      hypothesis: 'should improve',
+    },
+  })
+  const rule = byId(advice, 'edit-unmeasured')
+  assert.ok(rule, advice.map((item) => item.id).join(','))
+  assert.match(String(rule.evidence), /4 load\(s\) before.*4 after/)
+})

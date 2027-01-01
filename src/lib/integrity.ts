@@ -5,7 +5,8 @@
  * they are cheap to check at load time (we already know the base directory).
  */
 
-const REFERENCE_PATTERN = /(?:references\/[A-Za-z0-9._\-/]+|scripts\/[A-Za-z0-9._\-/]+|assets\/[A-Za-z0-9._\-/]+)/g
+// Do not start inside a URL path or a longer word (e.g. https://host/scripts/x.sh).
+const REFERENCE_PATTERN = /(?<![A-Za-z0-9._/-])(?:references|scripts|assets)\/[A-Za-z0-9._\-/]+/g
 
 /** All repo-relative paths the body points at, deduplicated and bounded. */
 export function referencedPaths(content: unknown, limit = 40): string[] {
@@ -36,6 +37,8 @@ export async function checkReferences({
   checked: number
   missing: string[]
   ok: boolean
+  /** Full missing count when `missing` must be truncated for storage/report bounds. */
+  missingCount?: number
 } | null> {
   const paths = referencedPaths(content)
   if (paths.length === 0) return { checked: 0, missing: [], ok: true }
@@ -50,5 +53,10 @@ export async function checkReferences({
       missing.push(relative)
     }
   }
-  return { checked: paths.length, missing: missing.slice(0, 20), ok: missing.length === 0 }
+  return {
+    checked: paths.length,
+    missing: missing.slice(0, 20),
+    ok: missing.length === 0,
+    ...(missing.length > 20 ? { missingCount: missing.length } : {}),
+  }
 }

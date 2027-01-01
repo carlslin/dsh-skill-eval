@@ -7,18 +7,27 @@
  * Without --out the document is written to stdout, so it composes with jq and
  * ordinary shell pipelines.
  */
-import { writeFile } from 'node:fs/promises'
+import { stat, writeFile } from 'node:fs/promises'
 import process from 'node:process'
-import { toCsv } from '../lib/export.js'
-import { createAnalyzer } from '../lib/report.js'
+import { toCsv } from '../lib/export.ts'
+import { createAnalyzer } from '../lib/report.ts'
 
 function parse(argv: string[]) {
   const out: { dataDir?: string; format: 'json' | 'csv'; out?: string } = { format: 'csv' }
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
-    if (arg === '--data-dir') out.dataDir = argv[++i]
-    else if (arg === '--format') out.format = argv[++i] === 'json' ? 'json' : 'csv'
-    else if (arg === '--out') out.out = argv[++i]
+    const value = () => {
+      const next = argv[i + 1]
+      if (next === undefined || next.startsWith('--')) throw new Error(`${arg} requires a value`)
+      i += 1
+      return next
+    }
+    if (arg === '--data-dir') out.dataDir = value()
+    else if (arg === '--format') {
+      const format = value()
+      if (format !== 'json' && format !== 'csv') throw new Error(`invalid --format: ${format} (expected json or csv)`)
+      out.format = format
+    } else if (arg === '--out') out.out = value()
     else if (arg === '--help' || arg === '-h') {
       console.log('Usage: dsh-skill-eval-export [--data-dir <dir>] [--format json|csv] [--out <file>]')
       process.exit(0)
@@ -28,6 +37,17 @@ function parse(argv: string[]) {
 }
 
 const options = parse(process.argv.slice(2))
+if (options.dataDir) {
+  try {
+    const info = await stat(options.dataDir)
+    if (!info.isDirectory()) throw new Error(`--data-dir is not a directory: ${options.dataDir}`)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      throw new Error(`--data-dir not found: ${options.dataDir}`, { cause: error })
+    }
+    throw error
+  }
+}
 const analyzer = createAnalyzer({ on: () => () => {} }, options.dataDir ? { dataDir: options.dataDir } : {})
 const report = await analyzer.build()
 const text = options.format === 'json' ? JSON.stringify(report, null, 2) : toCsv(report)

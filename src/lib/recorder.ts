@@ -154,6 +154,8 @@ interface LiveWindow {
   agentKind: string
   messageIds: string[]
   feedback: WindowFeedback
+  /** Session-level feedback (feedback/record), kept apart from message ratings. */
+  sessionFeedback: WindowFeedback
   outcomes: WindowOutcomes
   approvals: WindowApprovals
   context: WindowContext
@@ -161,6 +163,8 @@ interface LiveWindow {
   openedAt: number
   lastActivityAt: number
   flushed: boolean
+  /** Close reason of the latest persisted record, so an in-place update keeps it. */
+  lastPersistReason: string | null
 }
 
 interface SessionState {
@@ -315,9 +319,10 @@ export function createRecorder(
   // Track static profile fingerprints so manual (unreviewed) edits still drop
   // an `edit` boundary into the ledger for before/after impact comparisons.
   const EDIT_DEDUPE_MS = 600_000
-  const lastStaticFingerprint = new Map<string, string>()
+  const lastStaticFingerprint = new Map<string, { fingerprint: string; at: number; order: number }>()
   const lastEditAt = new Map<string, number>()
-  let seededFingerprints = false
+  let seedPromise: Promise<void> | null = null
+  let staticOrder = 0
 
   function fingerprintOf(profile: {
     contentHash?: string | null
@@ -347,27 +352,39 @@ export function createRecorder(
   }
 
   async function ensureFingerprintSeed(): Promise<void> {
-    if (seededFingerprints) return
-    seededFingerprints = true
-    try {
-      const records = await store.readAll()
-      for (const record of records) {
-        if (!record || typeof record.skill !== 'string') continue
-        if (record.t === 'static' && record.static && typeof record.static === 'object') {
-          lastStaticFingerprint.set(record.skill, fingerprintOf(record.static as Parameters<typeof fingerprintOf>[0]))
-        } else if (record.t === 'edit' && Number.isFinite(Number(record.at))) {
-          const prev = lastEditAt.get(record.skill) ?? 0
-          if (Number(record.at) > prev) lastEditAt.set(record.skill, Number(record.at))
+    if (!seedPromise) {
+      seedPromise = (async () => {
+        try {
+          const records = await store.readAll()
+          for (const record of records) {
+            if (!record || typeof record.skill !== 'string') continue
+            if (record.t === 'static' && record.static && typeof record.static === 'object') {
+              const at = Number.isFinite(Number(record.at)) ? Number(record.at) : -Infinity
+              const previous = lastStaticFingerprint.get(record.skill)
+              if (!previous || at >= previous.at) {
+                lastStaticFingerprint.set(record.skill, {
+                  fingerprint: fingerprintOf(record.static as Parameters<typeof fingerprintOf>[0]),
+                  at,
+                  order: -1,
+                })
+              }
+            } else if (record.t === 'edit' && Number.isFinite(Number(record.at))) {
+              const prev = lastEditAt.get(record.skill) ?? 0
+              if (Number(record.at) > prev) lastEditAt.set(record.skill, Number(record.at))
+            }
+          }
+        } catch {
+          // seeding is best effort
         }
-      }
-    } catch {
-      // seeding is best effort
+      })()
     }
+    await seedPromise
   }
 
   function persist(w: LiveWindow | undefined, closeReason: string): void {
     if (!w) return
     w.flushed = true
+    w.lastPersistReason = closeReason
     const redact = config.redactCorrections === true
     void store.append({
       t: 'window',
@@ -394,6 +411,8 @@ export function createRecorder(
       agentKind: w.agentKind,
       messageIds: w.messageIds.slice(0, 20),
       feedback: hasFeedback(w.feedback) ? w.feedback : undefined,
+      feedbackItems: feedbackItemsFor(w.sessionId, w.messageIds),
+      feedbackSession: hasFeedback(w.sessionFeedback) ? w.sessionFeedback : undefined,
       outcomes: hasOutcomes(w.outcomes) ? w.outcomes : undefined,
       approvals: hasApprovals(w.approvals) ? w.approvals : undefined,
       context: hasContext(w.context) ? w.context : undefined,
@@ -457,6 +476,7 @@ export function createRecorder(
       agentKind: agentKindOf(origin),
       messageIds: [],
       feedback: emptyFeedback(),
+      sessionFeedback: emptyFeedback(),
       outcomes: emptyOutcomes(),
       approvals: emptyApprovals(),
       context: { ...emptyContext(), permissionPreset: meta.permissionPreset, sandboxMode: meta.sandboxMode },
@@ -464,6 +484,7 @@ export function createRecorder(
       openedAt: nowMs(),
       lastActivityAt: nowMs(),
       flushed: false,
+      lastPersistReason: null,
     })
   }
 
@@ -523,8 +544,108 @@ export function createRecorder(
     return feedback
   }
 
+  function mergeFeedback(base: WindowFeedback, extra: WindowFeedback): WindowFeedback {
+    const feedback = emptyFeedback()
+    feedback.positive = base.positive + extra.positive
+    feedback.negative = base.negative + extra.negative
+    for (const [category, count] of [...Object.entries(base.categories), ...Object.entries(extra.categories)]) {
+      feedback.categories[category] = (feedback.categories[category] ?? 0) + count
+    }
+    for (const note of [...base.notes, ...extra.notes]) {
+      if (feedback.notes.length >= 4) break
+      feedback.notes.push(note)
+    }
+    return feedback
+  }
+
+  interface StoredFeedbackItem {
+    rating: 'positive' | 'negative'
+    category: string | null
+    note: string | null
+  }
+
+  /** Display-ready (already redacted/truncated) per-message feedback for persistence. */
+  function feedbackItemsFor(
+    sessionId: string,
+    messageIds: readonly string[],
+  ): Record<string, StoredFeedbackItem> | undefined {
+    const items: Record<string, StoredFeedbackItem> = {}
+    for (const id of messageIds) {
+      const item = feedbackByMessage.get(`${sessionId}|${id}`)
+      if (!item || (item.rating !== 'positive' && item.rating !== 'negative')) continue
+      items[id] = {
+        rating: item.rating,
+        category: item.category,
+        note: item.note ? noteText(item.note) : null,
+      }
+    }
+    return Object.keys(items).length > 0 ? items : undefined
+  }
+
+  function storedFeedbackItems(value: unknown): Record<string, StoredFeedbackItem> | null {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+    const out: Record<string, StoredFeedbackItem> = {}
+    for (const [id, raw] of Object.entries(value as Record<string, unknown>)) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
+      const item = raw as Record<string, unknown>
+      const rating = item.rating === 'positive' || item.rating === 'negative' ? item.rating : null
+      if (!rating) continue
+      out[id] = {
+        rating,
+        category: typeof item.category === 'string' ? item.category.slice(0, 40) : null,
+        note: typeof item.note === 'string' ? item.note.slice(0, 300) : null,
+      }
+    }
+    return out
+  }
+
+  function storedFeedbackAggregate(value: unknown): WindowFeedback | null {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+    const raw = value as Record<string, unknown>
+    const count = (entry: unknown) => {
+      const n = Number(entry)
+      return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0
+    }
+    const categories: Record<string, number> = Object.create(null)
+    if (raw.categories && typeof raw.categories === 'object' && !Array.isArray(raw.categories)) {
+      for (const [key, entry] of Object.entries(raw.categories as Record<string, unknown>)) {
+        const n = count(entry)
+        if (n > 0) {
+          const clean = key.slice(0, 40)
+          categories[clean] = (categories[clean] ?? 0) + n
+        }
+      }
+    }
+    const notes = Array.isArray(raw.notes)
+      ? raw.notes
+          .filter((note): note is string => typeof note === 'string')
+          .slice(0, 4)
+          .map((note) => note.slice(0, 300))
+      : []
+    const positive = count(raw.positive)
+    const negative = count(raw.negative)
+    if (positive + negative === 0 && notes.length === 0 && Object.keys(categories).length === 0) return null
+    return { positive, negative, categories, notes }
+  }
+
+  function feedbackFromStoredItems(
+    messageIds: readonly string[],
+    items: Record<string, StoredFeedbackItem>,
+  ): WindowFeedback {
+    const feedback = emptyFeedback()
+    for (const id of messageIds) {
+      const item = items[id]
+      if (!item) continue
+      if (item.rating === 'positive') feedback.positive += 1
+      else feedback.negative += 1
+      if (item.category) feedback.categories[item.category] = (feedback.categories[item.category] ?? 0) + 1
+      if (item.note && feedback.notes.length < 4) feedback.notes.push(item.note)
+    }
+    return feedback
+  }
+
   function refreshFeedback(w: LiveWindow): void {
-    w.feedback = feedbackFor(w.sessionId, w.messageIds)
+    w.feedback = mergeFeedback(feedbackFor(w.sessionId, w.messageIds), w.sessionFeedback)
   }
 
   /**
@@ -534,22 +655,80 @@ export function createRecorder(
    * record per windowId). This keeps ratings durable without an unbounded
    * in-memory index.
    */
-  async function repairPersistedFeedback(sessionId: string, messageId: string): Promise<void> {
+  async function repairPersistedFeedback(sessionId: string, messageId: string, deleted = false): Promise<void> {
     try {
       const records = await store.readAll()
-      let target: Record<string, unknown> | null = null
+      const latestByWindow = new Map<string, Record<string, unknown>>()
+      let legacyIndex = 0
       for (const record of records) {
+        if (!record || typeof record !== 'object') continue
         if (record.t !== 'window' || record.sessionId !== sessionId) continue
-        const ids = Array.isArray(record.messageIds) ? record.messageIds : []
-        if (!ids.includes(messageId)) continue
-        target = record as Record<string, unknown>
+        const key =
+          typeof record.windowId === 'string' && record.windowId.length > 0
+            ? `id:${record.windowId}`
+            : `legacy:${legacyIndex++}`
+        latestByWindow.set(key, record as Record<string, unknown>)
       }
-      if (!target) return
-      const ids = (Array.isArray(target.messageIds) ? target.messageIds : []).filter(
-        (id): id is string => typeof id === 'string',
-      )
-      const feedback = feedbackFor(sessionId, ids)
-      await store.append({ ...target, feedback: hasFeedback(feedback) ? feedback : undefined })
+      if (latestByWindow.size === 0) return
+      const current = deleted ? null : (feedbackByMessage.get(`${sessionId}|${messageId}`) ?? null)
+      for (const target of latestByWindow.values()) {
+        const ids = (Array.isArray(target.messageIds) ? target.messageIds : []).filter(
+          (id): id is string => typeof id === 'string',
+        )
+        if (!ids.includes(messageId)) continue
+        const existingAggregate = storedFeedbackAggregate(target.feedback)
+        const storedItems = storedFeedbackItems(target.feedbackItems)
+        if (storedItems === null) {
+          // Legacy window without per-message breakdown: preserve its aggregate
+          // and apply the incoming item as an addition.
+          const feedback = existingAggregate
+            ? {
+                ...existingAggregate,
+                categories: { ...existingAggregate.categories },
+                notes: [...existingAggregate.notes],
+              }
+            : emptyFeedback()
+          if (current) {
+            if (current.rating === 'positive') feedback.positive += 1
+            else if (current.rating === 'negative') feedback.negative += 1
+            if (current.category) {
+              feedback.categories[current.category] = (feedback.categories[current.category] ?? 0) + 1
+            }
+            if (current.note && feedback.notes.length < 4) feedback.notes.push(noteText(current.note))
+          }
+          const outItems: Record<string, StoredFeedbackItem> = {}
+          if (current) {
+            outItems[messageId] = {
+              rating: current.rating === 'negative' ? 'negative' : 'positive',
+              category: current.category,
+              note: current.note ? noteText(current.note) : null,
+            }
+          }
+          await store.append({
+            ...target,
+            feedback: hasFeedback(feedback) ? feedback : undefined,
+            feedbackItems: Object.keys(outItems).length > 0 ? outItems : undefined,
+          })
+          continue
+        }
+        const items: Record<string, StoredFeedbackItem> = { ...storedItems }
+        if (deleted) delete items[messageId]
+        else if (current) {
+          items[messageId] = {
+            rating: current.rating === 'negative' ? 'negative' : 'positive',
+            category: current.category,
+            note: current.note ? noteText(current.note) : null,
+          }
+        }
+        const messageFeedback = feedbackFromStoredItems(ids, items)
+        const storedSession = storedFeedbackAggregate(target.feedbackSession)
+        const feedback = storedSession ? mergeFeedback(messageFeedback, storedSession) : messageFeedback
+        await store.append({
+          ...target,
+          feedback: hasFeedback(feedback) ? feedback : undefined,
+          feedbackItems: Object.keys(items).length > 0 ? items : undefined,
+        })
+      }
     } catch {
       // telemetry must never break the host
     }
@@ -572,6 +751,7 @@ export function createRecorder(
     catalog?: { description?: string; complete?: boolean },
     meta?: { windowId?: string; loadAt?: number },
   ) {
+    const captureOrder = staticOrder++
     try {
       if (typeof resolveSkill !== 'function') return
       let resolved = null
@@ -614,27 +794,35 @@ export function createRecorder(
       if (!profile) return
       await ensureFingerprintSeed()
       const fingerprint = fingerprintOf(profile)
-      const prevFingerprint = lastStaticFingerprint.get(skill)
       const eventAt = typeof meta?.loadAt === 'number' && Number.isFinite(meta.loadAt) ? meta.loadAt : nowMs()
-      const sameScheme = Boolean(prevFingerprint && prevFingerprint.slice(0, 2) === fingerprint.slice(0, 2))
-      if (prevFingerprint && sameScheme && prevFingerprint !== fingerprint) {
-        const recentEdit = lastEditAt.get(skill) ?? 0
-        if (eventAt - recentEdit > EDIT_DEDUPE_MS) {
-          lastEditAt.set(skill, eventAt)
-          await store.append({
-            t: 'edit',
-            v: 1,
-            at: eventAt,
-            skill,
-            hypothesis: 'auto-detected skill change (unreviewed)',
-            verdict: 'unreviewed',
-            dimension: 'static',
-            reasons: [],
-            diffHash: fingerprint.slice(2),
-          })
+      const previous = lastStaticFingerprint.get(skill)
+      // An older load whose resolveSkill finished after a newer load must not
+      // regress the fingerprint (or emit an edit for a revisited older state).
+      const stale =
+        Boolean(previous) &&
+        (eventAt < previous!.at || (eventAt === previous!.at && previous!.order >= 0 && captureOrder < previous!.order))
+      if (!stale) {
+        const prevFingerprint = previous?.fingerprint
+        const sameScheme = Boolean(prevFingerprint && prevFingerprint.slice(0, 2) === fingerprint.slice(0, 2))
+        if (prevFingerprint && sameScheme && prevFingerprint !== fingerprint) {
+          const recentEdit = lastEditAt.get(skill) ?? 0
+          if (eventAt - recentEdit > EDIT_DEDUPE_MS) {
+            lastEditAt.set(skill, eventAt)
+            await store.append({
+              t: 'edit',
+              v: 1,
+              at: eventAt,
+              skill,
+              hypothesis: 'auto-detected skill change (unreviewed)',
+              verdict: 'unreviewed',
+              dimension: 'static',
+              reasons: [],
+              diffHash: fingerprint.slice(2),
+            })
+          }
         }
+        lastStaticFingerprint.set(skill, { fingerprint, at: eventAt, order: captureOrder })
       }
-      lastStaticFingerprint.set(skill, fingerprint)
       await store.append({
         t: 'static',
         v: 1,
@@ -1138,6 +1326,7 @@ export function createRecorder(
             for (const w of windows) {
               if (!w.messageIds.includes(messageId)) continue
               refreshFeedback(w)
+              persist(w, w.lastPersistReason ?? 'feedback')
               known = true
             }
             for (const entry of retired.values()) {
@@ -1146,7 +1335,7 @@ export function createRecorder(
               persist(entry.window, entry.reason)
               known = true
             }
-            if (!known) void repairPersistedFeedback(sessionId, messageId)
+            if (!known) void repairPersistedFeedback(sessionId, messageId, false)
             break
           }
           case 'feedback/message-delete': {
@@ -1157,6 +1346,7 @@ export function createRecorder(
             for (const w of windows) {
               if (!w.messageIds.includes(messageId)) continue
               refreshFeedback(w)
+              persist(w, w.lastPersistReason ?? 'feedback')
               known = true
             }
             for (const entry of retired.values()) {
@@ -1165,7 +1355,7 @@ export function createRecorder(
               persist(entry.window, entry.reason)
               known = true
             }
-            if (!known) void repairPersistedFeedback(sessionId, messageId)
+            if (!known) void repairPersistedFeedback(sessionId, messageId, true)
             break
           }
           case 'feedback/record': {
@@ -1173,9 +1363,11 @@ export function createRecorder(
             const category = typeof data.category === 'string' ? data.category.slice(0, 40) : null
             if (!text && !category) break
             each((w) => {
-              if (text && w.feedback.notes.length < 4) w.feedback.notes.push(noteText(text))
+              if (text && w.sessionFeedback.notes.length < 4) w.sessionFeedback.notes.push(noteText(text))
               if (category)
-                w.feedback.categories[`session:${category}`] = (w.feedback.categories[`session:${category}`] ?? 0) + 1
+                w.sessionFeedback.categories[`session:${category}`] =
+                  (w.sessionFeedback.categories[`session:${category}`] ?? 0) + 1
+              refreshFeedback(w)
             })
             break
           }

@@ -114,3 +114,59 @@ test('verifyReport requires the skill entry, stats and edit baseline field', () 
   const missing = verifyReport({ skills: [{ skill: 'other', stats: {}, editImpact: null }] })
   assert.equal(missing.pass, false)
 })
+
+test('verifyTelemetry scopes to the latest skill load instead of replaying old failures', () => {
+  const result = verifyTelemetry(
+    [
+      { t: 'skill', at: 1, skill: E2E_SKILL, ok: false, error: 'old load failure', windowId: 's:old' },
+      { t: 'skill', at: 10, skill: E2E_SKILL, ok: true, windowId: 's:new' },
+      {
+        t: 'window',
+        at: 11,
+        skill: E2E_SKILL,
+        windowId: 's:new',
+        turnEnded: true,
+        closeReason: 'turn-end',
+        messageIds: ['m1'],
+        model: { provider: 'deepseek', model: 'flash' },
+        outcomes: {
+          deliverables: 1,
+          workspaceChanges: 0,
+          jobsSettled: 0,
+          jobsFailed: 0,
+          tasksCompleted: 0,
+          tasksFailed: 0,
+          workflowRuns: 0,
+        },
+      },
+      {
+        t: 'static',
+        at: 11,
+        skill: E2E_SKILL,
+        static: { catalogDescription: 'probe description', catalogComplete: true },
+      },
+    ],
+    { marker: MARKER, replyText: 'answer ' + MARKER },
+  )
+  assert.equal(result.pass, true, JSON.stringify(result.rows.filter((row) => row.status === 'FAIL')))
+})
+
+test('verifyTelemetry accepts an explicit run start to ignore older successful records', () => {
+  const result = verifyTelemetry(events(), { marker: MARKER, replyText: MARKER, since: 100 })
+  assert.equal(result.pass, false)
+  assert.equal(result.rows.find((row) => row.id === 'skill-load')?.status, 'FAIL')
+})
+
+test('verifyTelemetry fails when the turn itself exits non-zero or times out', () => {
+  const failed = verifyTelemetry(events(), { marker: MARKER, replyText: MARKER, turnExitCode: 1 })
+  assert.equal(failed.pass, false)
+  assert.equal(failed.rows.find((row) => row.id === 'turn-exit')?.status, 'FAIL')
+
+  const ok = verifyTelemetry(events(), { marker: MARKER, replyText: MARKER, turnExitCode: 0 })
+  assert.equal(ok.pass, true)
+  assert.equal(ok.rows.find((row) => row.id === 'turn-exit')?.status, 'PASS')
+
+  const timedOut = verifyTelemetry(events(), { marker: MARKER, replyText: MARKER, timedOut: true })
+  assert.equal(timedOut.pass, false)
+  assert.equal(timedOut.rows.find((row) => row.id === 'turn-exit')?.status, 'FAIL')
+})

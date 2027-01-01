@@ -13,8 +13,8 @@
  */
 import { readFile, writeFile } from 'node:fs/promises'
 import process from 'node:process'
-import { createAnalyzer } from '../lib/report.js'
-import { judgeTriggers, type TriggerCase, type TriggerSkill } from '../lib/trigger.js'
+import { createAnalyzer } from '../lib/report.ts'
+import { judgeTriggers, type TriggerCase, type TriggerSkill } from '../lib/trigger.ts'
 
 interface Options {
   cases: string
@@ -30,18 +30,35 @@ function parse(argv: string[]): Options {
   const out: Options = { cases: '', threshold: 1, margin: 0.5, format: 'markdown' }
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
+    const value = () => {
+      const next = argv[i + 1]
+      if (next === undefined || next.startsWith('--')) throw new Error(`${arg} requires a value`)
+      i += 1
+      return next
+    }
+    const numberValue = () => {
+      const raw = value()
+      const parsed = Number(raw)
+      if (!Number.isFinite(parsed)) throw new Error(`invalid ${arg}: ${raw}`)
+      return parsed
+    }
     if (arg === '--help' || arg === '-h') {
       console.log(
         'Usage: dsh-skill-eval-trigger --cases <file> [--data-dir <dir>] [--catalog <file>] [--threshold <n>] [--margin <n>] [--format markdown|json] [--out <file>]',
       )
       process.exit(0)
-    } else if (arg === '--cases') out.cases = String(argv[++i] ?? '')
-    else if (arg === '--data-dir') out.dataDir = String(argv[++i] ?? '')
-    else if (arg === '--catalog') out.catalog = String(argv[++i] ?? '')
-    else if (arg === '--threshold') out.threshold = Number(argv[++i] ?? 1)
-    else if (arg === '--margin') out.margin = Number(argv[++i] ?? 0.5)
-    else if (arg === '--format') out.format = argv[++i] === 'json' ? 'json' : 'markdown'
-    else if (arg === '--out') out.out = String(argv[++i] ?? '')
+    } else if (arg === '--cases') out.cases = value()
+    else if (arg === '--data-dir') out.dataDir = value()
+    else if (arg === '--catalog') out.catalog = value()
+    else if (arg === '--threshold') out.threshold = numberValue()
+    else if (arg === '--margin') out.margin = numberValue()
+    else if (arg === '--format') {
+      const format = value()
+      if (format !== 'json' && format !== 'markdown') {
+        throw new Error(`invalid --format: ${format} (expected markdown or json)`)
+      }
+      out.format = format
+    } else if (arg === '--out') out.out = value()
     else throw new Error('unknown argument: ' + arg)
   }
   if (!out.cases) throw new Error('--cases is required')
@@ -98,15 +115,19 @@ function markdown(audit: ReturnType<typeof judgeTriggers>): string {
   lines.push('| # | prompt | expect | predicted | score | pass |')
   lines.push('|---|---|---|---|---|---|')
   audit.results.forEach((result, index) => {
+    const cell = (value: unknown) =>
+      String(value ?? '')
+        .replace(/\r\n|\r|\n/g, '<br>')
+        .replace(/\|/g, '\\|')
     lines.push(
       '| ' +
         (index + 1) +
         ' | ' +
-        result.prompt.replace(/\|/g, '\\|').slice(0, 80) +
+        cell(String(result.prompt).slice(0, 80)) +
         ' | ' +
-        String(result.expect ?? '—') +
+        cell(result.expect ?? '—') +
         ' | ' +
-        String(result.predicted ?? '—') +
+        cell(result.predicted ?? '—') +
         ' | ' +
         result.score +
         ' | ' +
@@ -131,4 +152,4 @@ if (options.out) {
 } else {
   process.stdout.write(text + '\n')
 }
-process.exit(audit.results.every((result) => result.pass) ? 0 : 1)
+process.exitCode = audit.results.every((result) => result.pass) ? 0 : 1

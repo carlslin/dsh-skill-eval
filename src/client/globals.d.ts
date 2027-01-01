@@ -76,6 +76,7 @@ interface SettingsPayload {
   fields?: SettingsFieldData[]
   values?: Record<string, unknown>
   version?: string | null
+  pages?: { board?: string; config?: string }
 }
 
 type StepData = NonNullable<ReportData['steps']>[number]

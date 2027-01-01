@@ -235,14 +235,25 @@ async function rotateFile(file: string, maxBytes: number): Promise<void> {
  * filesystem root; operator config is trusted, but a typo pointing at `/`
  * must fail loudly instead of chmod/chown-ing the machine.
  */
-export function resolveDataDir(config: { dataDir?: unknown } = {}): string {
+export interface DataProfileContext {
+  name?: unknown
+  home?: unknown
+}
+
+export function resolveDataDir(
+  config: { dataDir?: unknown; profile?: DataProfileContext | null } = {},
+  profileContext: DataProfileContext | null = null,
+): string {
   const explicit = expandHome(config.dataDir) || expandHome(process.env.DSH_SKILL_EVAL_DIR)
   if (explicit) {
     if (explicit === '/' || explicit === '') throw new Error('skill-eval dataDir must not be the filesystem root')
     return explicit
   }
-  const home = expandHome(process.env.DSH_HOME) || path.join(os.homedir(), '.dsh')
-  const profile = process.env.DSH_PROFILE || 'default'
+  const context = profileContext ?? (config.profile && typeof config.profile === 'object' ? config.profile : null)
+  const contextHome = expandHome(context?.home)
+  const contextName = typeof context?.name === 'string' && context.name.length > 0 ? context.name : null
+  const home = contextHome || expandHome(process.env.DSH_HOME) || path.join(os.homedir(), '.dsh')
+  const profile = contextName || process.env.DSH_PROFILE || 'default'
   return path.join(home, 'skill-eval', profile)
 }
 
@@ -278,7 +289,13 @@ export class EventStore {
   }
 
   private rotating: Promise<boolean> | null
-  private cache: { ino: number; size: number; records: StoredRecord[]; tail: string } | null
+  private cache: {
+    ino: number
+    size: number
+    mtimeMs: number
+    ctimeMs: number
+    records: StoredRecord[]
+  } | null
 
   /**
    * Bound the file outside the append lock so a slow multi-MB rewrite never
@@ -397,8 +414,10 @@ export class EventStore {
 
   /**
    * Read every parseable record; malformed lines from a crash are skipped.
-   * Uses an inode+size incremental tail cache so repeated reads after appends
-   * only parse newly written bytes.
+   * The cache is valid only while the inode, size, mtime and ctime are all
+   * unchanged. A size/identity check alone misses an in-place rewrite that
+   * ends at a larger size (restore/repair tools keep the inode), so any stat
+   * change falls back to a full parse.
    */
   async readAll(): Promise<StoredRecord[]> {
     let handle: Awaited<ReturnType<typeof fs.open>>
@@ -414,39 +433,18 @@ export class EventStore {
     try {
       const st = await handle.stat()
       const cache = this.cache
-      if (cache && cache.ino === st.ino && st.size === cache.size) {
+      if (
+        cache &&
+        cache.ino === st.ino &&
+        st.size === cache.size &&
+        cache.mtimeMs === st.mtimeMs &&
+        cache.ctimeMs === st.ctimeMs
+      ) {
         return [...cache.records]
-      }
-      if (cache && cache.ino === st.ino && st.size > cache.size) {
-        const length = st.size - cache.size
-        const buffer = Buffer.alloc(length)
-        let totalRead = 0
-        while (totalRead < length) {
-          const { bytesRead } = await handle.read(buffer, totalRead, length - totalRead, cache.size + totalRead)
-          if (bytesRead === 0) break
-          totalRead += bytesRead
-        }
-        const chunk = cache.tail + buffer.subarray(0, totalRead).toString('utf8')
-        const lines = chunk.split('\n')
-        const tail = lines.pop() ?? ''
-        const next = [...cache.records]
-        for (const line of lines) {
-          const trimmed = line.trim()
-          if (trimmed.length === 0) continue
-          try {
-            next.push(JSON.parse(trimmed))
-          } catch {
-            // torn write — ignore
-          }
-        }
-        this.cache = { ino: st.ino, size: cache.size + totalRead, records: next, tail }
-        return [...next]
       }
       const rawBuf = await handle.readFile()
       const raw = rawBuf.toString('utf8')
-      const endsWithNewline = raw.length === 0 || raw.endsWith('\n')
       const lines = raw.split('\n')
-      const tail = endsWithNewline ? '' : (lines.pop() ?? '')
       const out: StoredRecord[] = []
       for (const line of lines) {
         const trimmed = line.trim()
@@ -457,7 +455,13 @@ export class EventStore {
           // torn write — ignore
         }
       }
-      this.cache = { ino: st.ino, size: rawBuf.length, records: out, tail }
+      this.cache = {
+        ino: st.ino,
+        size: rawBuf.length,
+        mtimeMs: st.mtimeMs,
+        ctimeMs: st.ctimeMs,
+        records: out,
+      }
       return [...out]
     } finally {
       await handle.close()
@@ -656,7 +660,17 @@ export function latestResetBySkill(records: readonly StoredRecord[]): Map<string
 }
 
 export function foldSamples(records: readonly StoredRecord[]) {
-  const resets = latestResetBySkill(records)
+  // Reset markers are append-only ledger entries: use their position in the
+  // record stream, not their timestamp, so a load written earlier in the same
+  // millisecond is still excluded while later loads survive.
+  const resetIndex = new Map<string, number>()
+  for (let index = 0; index < records.length; index += 1) {
+    const record = records[index]
+    if (!record || record.t !== 'reset' || typeof record.skill !== 'string' || !Number.isFinite(Number(record.at))) {
+      continue
+    }
+    resetIndex.set(record.skill, index)
+  }
   const byWindow = new Map<string, StoredRecord>()
   for (const r of records) {
     if (r && r.t === 'window' && typeof r.windowId === 'string') byWindow.set(r.windowId, r)
@@ -666,10 +680,11 @@ export function foldSamples(records: readonly StoredRecord[]) {
   // injected /skill-name message can be recorded twice. Collapse it here on
   // the durable read path (same session + message id + invocation origin).
   const seenInvocations = new Set<string>()
-  for (const r of records) {
+  for (let index = 0; index < records.length; index += 1) {
+    const r = records[index]
     if (!r || r.t !== 'skill' || typeof r.skill !== 'string') continue
-    const resetAt = resets.get(r.skill)
-    if (resetAt !== undefined && Number.isFinite(Number(r.at)) && Number(r.at) < resetAt) continue
+    const resetAt = resetIndex.get(r.skill)
+    if (resetAt !== undefined && index < resetAt) continue
     if (r.via === 'invocation') {
       const key = `${r.sessionId ?? ''}|${r.callId ?? ''}`
       if (seenInvocations.has(key)) continue

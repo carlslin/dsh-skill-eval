@@ -37,6 +37,42 @@ function skippedResult(id: string, detail: string): CheckResult {
   return { id, ok: true, skipped: true, detail }
 }
 
+/** Explain why a report cannot carry intervals for otherwise scoreable entries. */
+function ciUnavailableReason(payload: Json, entries: readonly Json[]): string | null {
+  const scoring = payload && typeof payload === 'object' ? payload.scoring : null
+  const resamples = scoring && typeof scoring === 'object' ? Number((scoring as Json).resamples) : NaN
+  if (Number.isFinite(resamples) && resamples === 0) return 'intervals disabled (ciResamples = 0)'
+  const lines: string[] = []
+  const validity = payload && typeof payload === 'object' ? payload.validity : null
+  if (validity && typeof validity === 'object') {
+    for (const key of ['canSay', 'cannotSay', 'canSayZh', 'cannotSayZh']) {
+      const value = (validity as Json)[key]
+      if (Array.isArray(value)) for (const line of value) if (typeof line === 'string') lines.push(line)
+    }
+  }
+  const text = lines.join('\n')
+  if (/(?:intervals disabled|ciResamples\s*=\s*0|区间计算已关闭)/i.test(text))
+    return 'intervals disabled (ciResamples = 0)'
+  if (
+    entries.length > 0 &&
+    entries.every((entry) => {
+      const rawLoads =
+        entry && typeof entry === 'object' ? ((entry as Json).stats?.loads ?? (entry as Json).loads) : undefined
+      const loads = Number(rawLoads)
+      if (Number.isFinite(loads) && loads < 2) return true
+      return Boolean(
+        entry && typeof entry === 'object' && ((entry as Json).score as Json | undefined)?.provisional === true,
+      )
+    })
+  ) {
+    return 'not enough samples for a 95% interval'
+  }
+  if (/(?:insufficient bootstrap resamples|no interval yet)/i.test(text)) {
+    return 'not enough bootstrap resamples for a 95% interval'
+  }
+  return null
+}
+
 /** Pure shape check over a `/skill-eval/data` payload. */
 export function checkReportPayload(payload: Json): CheckResult[] {
   const results: CheckResult[] = []
@@ -85,15 +121,18 @@ export function checkReportPayload(payload: Json): CheckResult[] {
   )
   const scored = (payload.skills || []).filter((entry: Json) => entry.score && typeof entry.score.total === 'number')
   const withCi = scored.filter((entry: Json) => entry.score.ci)
-  results.push(
-    result(
-      'score-ci',
-      scored.length === 0 || withCi.length > 0,
-      scored.length === 0
-        ? 'no scored skills yet'
-        : `${withCi.length}/${scored.length} scored skill(s) carry a 95% interval`,
-    ),
-  )
+  if (scored.length === 0) {
+    results.push(result('score-ci', true, 'no scored skills yet'))
+  } else if (withCi.length > 0) {
+    results.push(result('score-ci', true, `${withCi.length}/${scored.length} scored skill(s) carry a 95% interval`))
+  } else {
+    const reason = ciUnavailableReason(payload, scored)
+    results.push(
+      reason
+        ? skippedResult('score-ci', `0/${scored.length} scored skill(s) carry a 95% interval — ${reason}`)
+        : result('score-ci', false, `0/${scored.length} scored skill(s) carry a 95% interval`),
+    )
+  }
   return results
 }
 
@@ -105,6 +144,7 @@ export function checkFileState({
   events,
   snapshotText,
   snapshotJsonText,
+  snapshotsEnabled,
 }: {
   eventsPath?: string
   snapshotMarkdownPath?: string
@@ -112,6 +152,7 @@ export function checkFileState({
   events?: Json[] | null
   snapshotText?: string | null
   snapshotJsonText?: string | null
+  snapshotsEnabled?: boolean
 }): CheckResult[] {
   const results: CheckResult[] = []
   const lines: Json[] = Array.isArray(events) ? events : []
@@ -122,6 +163,23 @@ export function checkFileState({
   }
   const missingMarkdown = snapshotText === null || snapshotText === undefined
   const missingJson = snapshotJsonText === null || snapshotJsonText === undefined
+  if (snapshotsEnabled === false) {
+    if (lines.length === 0) {
+      results.push(
+        skippedResult(
+          'telemetry-file',
+          `${eventsPath ?? 'events.jsonl'} has no telemetry yet — load a skill and re-run`,
+        ),
+      )
+    } else {
+      results.push(result('telemetry-file', true, `${eventsPath}: ${lines.length} record(s) ${JSON.stringify(counts)}`))
+    }
+    results.push(
+      skippedResult('snapshot-markdown', 'snapshots disabled (reportOnTurnEnd=false)'),
+      skippedResult('snapshot-json', 'snapshots disabled (reportOnTurnEnd=false)'),
+    )
+    return results
+  }
   if (lines.length === 0 && missingMarkdown && missingJson) {
     // A profile that has never recorded a turn has no store files at all.
     // Nothing is wrong yet: report every store check as SKIP.
@@ -202,6 +260,7 @@ export async function runAcceptance({
 }) {
   const results: CheckResult[] = []
   let canonical: Json = null
+  let snapshotsEnabled: boolean | undefined
   if (typeof fetchReport === 'function') {
     try {
       canonical = await fetchReport()
@@ -234,7 +293,17 @@ export async function runAcceptance({
       results.push(...checkVersionedPayload(versioned, canonical))
       if (typeof fetchSettingsApi === 'function') {
         try {
-          results.push(checkSettingsApi(await fetchSettingsApi()))
+          const settings = await fetchSettingsApi()
+          results.push(checkSettingsApi(settings))
+          if (
+            settings &&
+            typeof settings === 'object' &&
+            settings.values &&
+            typeof settings.values === 'object' &&
+            settings.values.reportOnTurnEnd === false
+          ) {
+            snapshotsEnabled = false
+          }
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)
           const entry = result('settings-api', false, message)
@@ -254,17 +323,21 @@ export async function runAcceptance({
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      const entry = result('versioned-route', false, `${message} — the running host predates the versioned alias`)
-      if (isUnreachable(error) || /fetch failed|ECONNREFUSED|ENOTFOUND|EHOSTUNREACH/i.test(message)) {
-        entry.unreachable = true
-      }
+      const unreachable = isUnreachable(error) || /fetch failed|ECONNREFUSED|ENOTFOUND|EHOSTUNREACH/i.test(message)
+      const staleAlias = !unreachable && /(?:\b404\b|not found|route missing)/i.test(message)
+      const entry = result(
+        'versioned-route',
+        false,
+        staleAlias ? `${message} — the running host predates the versioned alias` : message,
+      )
+      if (unreachable) entry.unreachable = true
       results.push(entry)
     }
   }
   if (typeof readFiles === 'function') {
     try {
       const files = await readFiles()
-      results.push(...checkFileState(files))
+      results.push(...checkFileState({ ...files, snapshotsEnabled }))
     } catch (error) {
       results.push(result('files', false, error instanceof Error ? error.message : String(error)))
     }
@@ -279,7 +352,9 @@ export async function runAcceptance({
   const failed = results.filter((item) => !item.ok)
   const skipped = results.filter((item) => item.skipped)
   const unreachable = results.filter((item) => item.unreachable)
-  const onlyUnreachable = failed.length > 0 && failed.every((item) => item.unreachable)
+  const nonFileFailures = failed.filter((item) => item.id !== 'files')
+  const onlyUnreachable =
+    failed.length > 0 && unreachable.length > 0 && nonFileFailures.every((item) => item.unreachable)
   // Only generation-shape failures point at a stale host; a missing data file
   // must not tell the user to restart for nothing.
   const stale = failed.some((item) => {
@@ -318,13 +393,18 @@ export function checkInProcessReport(
   results.push(...checkReportPayload(report))
   const runs = Array.isArray(report?.runs) ? report.runs : []
   const runsWithCi = runs.filter((run: Json) => run && run.score && run.score.ci)
-  results.push(
-    result(
-      'run-ci',
-      runs.length === 0 || runsWithCi.length > 0,
-      runs.length === 0 ? 'no runs yet' : `${runsWithCi.length}/${runs.length} run(s) carry an interval`,
-    ),
-  )
+  if (runs.length === 0) {
+    results.push(result('run-ci', true, 'no runs yet'))
+  } else if (runsWithCi.length > 0) {
+    results.push(result('run-ci', true, `${runsWithCi.length}/${runs.length} run(s) carry an interval`))
+  } else {
+    const reason = ciUnavailableReason(report, runs)
+    results.push(
+      reason
+        ? skippedResult('run-ci', `0/${runs.length} run(s) carry an interval — ${reason}`)
+        : result('run-ci', false, `0/${runs.length} run(s) carry an interval`),
+    )
+  }
   const files = options.files
   if (files) results.push(...checkFileState(files))
   results.push(
@@ -406,7 +486,31 @@ export function checkVersionedPayload(versioned: Json, canonical: Json): CheckRe
   return results
 }
 
-/** Pick the base URL: explicit argument, environment, then the relay bridge record. */
+const BRIDGE_MAX_AGE_MS = 24 * 60 * 60 * 1000
+const INACTIVE_BRIDGE_STATES = new Set(['idle', 'inactive', 'stopped', 'disconnected', 'offline', 'error', 'failed'])
+
+function bridgeTimestamp(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Date.parse(value)
+    return Number.isFinite(parsed) ? parsed : null
+  }
+  return null
+}
+
+function bridgeUsable(bridge: Json): boolean {
+  if (!bridge || typeof bridge !== 'object') return false
+  const state = typeof bridge.state === 'string' ? bridge.state.toLowerCase() : ''
+  if (state && INACTIVE_BRIDGE_STATES.has(state)) return false
+  if (bridge.at !== undefined && bridge.at !== null) {
+    const at = bridgeTimestamp(bridge.at)
+    if (at === null) return false
+    if (Date.now() - at > BRIDGE_MAX_AGE_MS) return false
+  }
+  return true
+}
+
+/** Pick the base URL: explicit argument, environment, then a fresh live relay bridge record. */
 export function pickBaseUrl(
   explicit: unknown,
   envUrl: unknown,
@@ -418,7 +522,7 @@ export function pickBaseUrl(
   if (fromArg) return { baseUrl: fromArg, source: 'argument' }
   const fromEnv = clean(envUrl)
   if (fromEnv) return { baseUrl: fromEnv, source: 'DSH_WEB_URL' }
-  if (bridge && typeof bridge === 'object') {
+  if (bridgeUsable(bridge)) {
     const upstream = clean(bridge.upstream)
     if (upstream) return { baseUrl: upstream, source: 'relay-bridge' }
   }

@@ -160,3 +160,34 @@ test('batch plans are ranked by expected gain per unit of cost', () => {
   assert.match(text, /~2\.5x effort \(reliability\)/)
   assert.equal(impactOf({ score: partial<SkillEntry['score']>({ total: null }), chosen: [] }), null)
 })
+
+test('an exploration plan does not apply advice from the stuck dimension', () => {
+  const plan = buildLoopPlan(
+    reportWith([
+      entry({ exploration: { stuck: 'static', suggestion: 'efficiency', reason: 'last 2 edits targeted static' } }),
+    ]),
+  )
+  assert.equal(plan.dimension, 'efficiency')
+  assert.equal(plan.chosen?.length, 0)
+  assert.equal(
+    plan.steps.some((step) => step.kind === 'edit'),
+    false,
+  )
+  assert.ok(plan.steps.some((step) => step.kind === 'explore'))
+  assert.match(renderLoopMarkdown(plan), /exploration/)
+})
+
+test('exploration keeps only advice for the suggested dimension', () => {
+  const plan = buildLoopPlan(
+    reportWith([
+      entry({ exploration: { stuck: 'static', suggestion: 'reliability', reason: 'last 2 edits targeted static' } }),
+    ]),
+  )
+  assert.equal(plan.dimension, 'reliability')
+  assert.deepEqual(
+    plan.chosen?.map((item) => item.id),
+    ['post-load-errors'],
+  )
+  assert.ok(plan.steps.some((step) => step.kind === 'edit'))
+  assert.match(plan.steps.find((step) => step.kind === 'review')?.detail ?? '', /dimension:"reliability"/)
+})

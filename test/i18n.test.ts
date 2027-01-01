@@ -66,6 +66,12 @@ test('language resolution: explicit wins, then Accept-Language, then English', (
   assert.equal(resolveLang('en-US', 'zh'), 'zh')
   assert.equal(resolveLang(undefined, undefined), 'en')
   assert.equal(resolveLang('fr-FR', undefined), 'en')
+  // Respect q-values and preference order instead of checking for any 'zh' substring.
+  assert.equal(resolveLang('en-US,en;q=0.9,zh-CN;q=0.8', null), 'en')
+  assert.equal(resolveLang('zh-CN;q=0.5,en;q=0.9', null), 'en')
+  assert.equal(resolveLang('fr-FR,fr;q=0.9,zh;q=0.8', null), 'zh')
+  assert.equal(resolveLang('zh-CN;q=0.5,en;q=0.5', null), 'zh')
+  assert.equal(resolveLang('en;q=0,zh;q=0.5', null), 'zh')
 })
 
 test('the board renders Chinese chrome when asked', () => {

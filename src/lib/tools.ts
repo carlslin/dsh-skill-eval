@@ -172,9 +172,11 @@ export async function runReport(
     minSamples?: number
   },
   deps: ReportDeps,
+  scope?: unknown,
 ): Promise<string> {
   const format = args?.format === 'json' ? 'json' : 'markdown'
   const view = args?.view && VIEWS.includes(args.view) ? args.view : 'summary'
+  const readOptions = scope === undefined ? {} : { scope }
   if (view === 'turns') {
     const reportsDir = config.reportDir ? String(config.reportDir) : path.join(analyzer.store.dir, 'reports')
     const rows = await listTurnReports(reportsDir)
@@ -221,18 +223,18 @@ export async function runReport(
       return format === 'json' ? JSON.stringify(history, null, 2) : renderHistoryMarkdown(history)
     }
     const impact = buildImpact(records, skill, { minSamples: config.minSamples ?? 2 })
-    const entry = await analyzer.buildOne(skill)
+    const entry = await analyzer.buildOne(skill, scope === undefined ? {} : { scope })
     const scoreImpact = entry?.editImpact ?? null
     return format === 'json'
       ? JSON.stringify({ ...impact, scoreImpact }, null, 2)
       : renderImpactMarkdown(impact, scoreImpact)
   }
   if (view === 'validity') {
-    const report = await analyzer.build()
+    const report = await analyzer.build(readOptions)
     return format === 'json' ? JSON.stringify(report.validity, null, 2) : renderValidityMarkdown(report.validity)
   }
   if (view === 'loop') {
-    const report = await analyzer.build()
+    const report = await analyzer.build(readOptions)
     if (args?.all === true || args?.skill === 'all') {
       const plans = buildLoopPlans(report, {
         editBudgetMax: config.editBudgetMax ?? 4,
@@ -248,7 +250,7 @@ export async function runReport(
     return format === 'json' ? JSON.stringify(plan, null, 2) : renderLoopMarkdown(plan)
   }
   if (view === 'mcp' || view === 'runs' || view === 'standard') {
-    const report = await analyzer.build()
+    const report = await analyzer.build(readOptions)
     if (format === 'json') {
       return JSON.stringify(
         view === 'mcp'
@@ -267,11 +269,11 @@ export async function runReport(
         : renderStandardMarkdown(report)
   }
   if (view === 'catalog') {
-    const report = await analyzer.build()
+    const report = await analyzer.build(readOptions)
     return format === 'json' ? JSON.stringify({ catalog: report.catalog }, null, 2) : renderCatalogMarkdown(report)
   }
   if (view === 'security') {
-    const report = await analyzer.build()
+    const report = await analyzer.build(readOptions)
     const rows = args.skill ? report.skills.filter((entry) => entry.skill === args.skill) : report.skills
     return format === 'json'
       ? JSON.stringify(
@@ -282,9 +284,9 @@ export async function runReport(
       : renderSecurityMarkdown({ skills: rows })
   }
   if (args?.skill) {
-    const entry = await analyzer.buildOne(String(args.skill))
+    const entry = await analyzer.buildOne(String(args.skill), scope === undefined ? {} : { scope })
     if (!entry) {
-      const known = (await analyzer.build()).skills.map((s) => s.skill)
+      const known = (await analyzer.build(readOptions)).skills.map((s) => s.skill)
       return `No evidence recorded for skill \`${args.skill}\`.\n\nSkills with recorded loads: ${
         known.length > 0 ? known.map((n) => `\`${n}\``).join(', ') : '(none)'
       }`
@@ -292,7 +294,7 @@ export async function runReport(
     if (format === 'json') return JSON.stringify(entry, null, 2)
     return renderSkillMarkdown({ ...entry, advice: entry.advice })
   }
-  const report = await analyzer.build()
+  const report = await analyzer.build(readOptions)
   if (format === 'json') return JSON.stringify(report, null, 2)
   return renderSummaryMarkdown({
     ...report,

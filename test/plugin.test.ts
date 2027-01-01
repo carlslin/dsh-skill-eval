@@ -787,6 +787,27 @@ test('settings writes are same-origin fenced, including DNS rebinding', async ()
   })
 })
 
+test('settings reads are same-origin fenced, including DNS rebinding', async () => {
+  await withDataDir(async (dataDir) => {
+    const { ctx, registered } = fakeCtx()
+    apply(ctx, { enabled: true, dataDir })
+    const api = registered.routes.find((item) => item.kind === 'exact' && item.path === '/skill-eval/settings')
+    const page = registered.routes.find((item) => item.kind === 'exact' && item.path === '/skill-eval/config')
+    const call = async (route: Fake, headers: Record<string, string>) => {
+      const { req, res, flush } = fakeHttp('GET', route.path, '', headers)
+      const pending = route.handler(req, res)
+      flush()
+      await pending
+      return res
+    }
+    const evil = { host: 'evil.example:1234', 'sec-fetch-site': 'same-origin' }
+    assert.equal((await call(api, evil)).statusCode, 403)
+    assert.equal((await call(page, evil)).statusCode, 403)
+    assert.equal((await call(api, { host: '127.0.0.1:1234' })).statusCode, 200)
+    assert.equal((await call(page, { host: '127.0.0.1:1234' })).statusCode, 200)
+  })
+})
+
 test('settings writes reject oversized bodies before and during the stream', async () => {
   await withDataDir(async (dataDir) => {
     const { ctx, registered } = fakeCtx()
@@ -881,6 +902,49 @@ test('the turns view lists per-turn boards written by the snapshot', async () =>
     const asJson = JSON.parse(await tool.execute({ view: 'turns', format: 'json' }, {}))
     assert.equal(asJson.turns.length, 1)
     assert.equal(asJson.turns[0].turn, 2)
+  })
+})
+
+test('the launcher profile context controls the default data directory', async () => {
+  const home = await mkdtemp(path.join(tmpdir(), 'skill-eval-profile-'))
+  try {
+    const { ctx, registered } = fakeCtx()
+    ;(ctx as Fake).get = (service: string) => (service === 'profileContext' ? { name: 'desktop', home } : undefined)
+    apply(ctx, { enabled: true })
+    const tool = registered.tools.find((item) => item.name === 'skill_eval_report')
+    const dev = JSON.parse(await tool.execute({ view: 'dev', format: 'json' }, {}))
+    assert.equal(dev.dataDir, path.join(home, 'skill-eval', 'desktop'))
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('catalog reports use the calling agent scope for the tool and the command', async () => {
+  await withDataDir(async (dataDir) => {
+    const { ctx, registered } = fakeCtx()
+    const global = [{ name: 'global-only', description: 'Global layer skill.', source: 'user-dsh' }]
+    const scoped = [...global, { name: 'agent-only', description: 'Agent layer skill.', source: 'preset' }]
+    ;(ctx as Fake).skills = {
+      async snapshot(options: { scope?: unknown } = {}) {
+        return { skills: options.scope ? scoped : global, complete: true }
+      },
+      async list(options: { scope?: unknown } = {}) {
+        return options.scope ? scoped : global
+      },
+      async get(name: string) {
+        return { content: `# ${name}\n\nBody.`, path: `/skills/${name}/SKILL.md` }
+      },
+    }
+    apply(ctx, { enabled: true, dataDir })
+    const tool = registered.tools.find((item) => item.name === 'skill_eval_report')
+    const unscoped = JSON.parse(await tool.execute({ view: 'catalog', format: 'json' }, {}))
+    assert.equal(unscoped.catalog.totalSkills, 1)
+    const scopedJson = JSON.parse(await tool.execute({ view: 'catalog', format: 'json' }, { agent: { id: 'agent-1' } }))
+    assert.equal(scopedJson.catalog.totalSkills, 2)
+    assert.ok(scopedJson.catalog.unused.some((item: { skill: string }) => item.skill === 'agent-only'))
+    const command = registered.commands[0]
+    const result = await command.handler({ rawInput: 'catalog', agent: { id: 'agent-1' } })
+    assert.match(result.text, /agent-only/)
   })
 })
 

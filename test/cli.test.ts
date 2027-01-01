@@ -1,10 +1,68 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import http from 'node:http'
+import { spawn } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { dashboardBase, expectedVersion, httpGet, parseCliArgs, resolveBaseUrl } from '../src/scripts/lib.mts'
+
+const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
+
+function runNode(script: string, args: string[], env: Record<string, string> = {}) {
+  return new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
+    const child = spawn(process.execPath, ['--experimental-strip-types', path.join(root, script), ...args], {
+      cwd: root,
+      env: { ...process.env, DSH_WEB_URL: '', DSH_WEB_TOKEN: '', ...env },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', (chunk) => (stdout += String(chunk)))
+    child.stderr.on('data', (chunk) => (stderr += String(chunk)))
+    child.on('close', (code) => resolve({ code, stdout, stderr }))
+  })
+}
+
+const REPORT = {
+  generatedAt: '2026-11-14T12:00:00.000Z',
+  dataDir: '/tmp/placeholder',
+  totals: { invocations: 1, skills: 1, closed: 1, open: 0, storeError: null },
+  scoring: {
+    weights: { static: 0.3, reliability: 0.25, effectiveness: 0.3, efficiency: 0.15 },
+    weightsPercent: { static: 30, reliability: 25, effectiveness: 30, efficiency: 15 },
+    thresholds: { excellent: 90, good: 80, pass: 70 },
+    minSamples: 3,
+  },
+  ranking: { significant: true, note: null, ties: [] },
+  mcpServers: [],
+  runs: [],
+  turnLoads: [],
+  edits: [],
+  validity: {},
+  skills: [
+    {
+      skill: 'a',
+      score: { total: 80, ci: { low: 70, high: 90, resamples: 200 }, grade: 'B', dimensions: {} },
+      stats: { tokensPerLoad: 1200 },
+    },
+  ],
+}
+
+async function makeDataDir(valid: boolean): Promise<string> {
+  const dir = await mkdtemp(path.join(tmpdir(), 'sev-cli-data-'))
+  if (!valid) return dir
+  await mkdir(path.join(dir, 'reports', 'turns'), { recursive: true })
+  await writeFile(path.join(dir, 'events.jsonl'), JSON.stringify({ t: 'skill' }) + '\n')
+  await writeFile(path.join(dir, 'reports', 'latest.md'), '## Skill execution report\n')
+  await writeFile(path.join(dir, 'reports', 'latest.json'), JSON.stringify(REPORT))
+  return dir
+}
+
+function waitClose(server: http.Server) {
+  return new Promise<void>((resolve) => server.close(() => resolve()))
+}
 
 test('flags consume their values instead of leaking into the base URL', () => {
   assert.deepEqual(parseCliArgs(['--data-dir', '/tmp/d']), { baseArg: null, values: { '--data-dir': '/tmp/d' } })
@@ -91,5 +149,323 @@ test('httpGet asserts status and content type with the URL in the error', async 
     await assert.rejects(httpGet(base, '/missing', { expectType: 'application/json' }), /HTTP 404/)
   } finally {
     await new Promise((resolve) => server.close(resolve))
+  }
+})
+
+test('httpGet performs the ?token= handshake under the base path prefix', async () => {
+  let handshake = false
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url || '/', 'http://127.0.0.1')
+    if (url.pathname === '/dsh/' && url.searchParams.get('token') === 'abc') {
+      handshake = true
+      res.writeHead(303, { 'set-cookie': 'dsh_sess=ok; Path=/; HttpOnly', location: '/dsh/' })
+      res.end()
+      return
+    }
+    if (url.pathname === '/dsh/skill-eval/data' && String(req.headers.cookie || '').includes('dsh_sess=ok')) {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end('{"ok":true}')
+      return
+    }
+    res.writeHead(401, { 'content-type': 'text/plain' })
+    res.end('unauthorized')
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address() as import('node:net').AddressInfo
+  try {
+    const { body } = await httpGet(`http://127.0.0.1:${port}/dsh?token=abc`, '/skill-eval/data', {
+      expectType: 'application/json',
+    })
+    assert.equal(body, '{"ok":true}')
+    assert.equal(handshake, true)
+  } finally {
+    await waitClose(server)
+  }
+})
+
+test('httpGet redacts ?token= from malformed-URL fetch errors', async () => {
+  await assert.rejects(httpGet('http://bad host/?token=SECRET123', '/skill-eval/data'), (error: Error) => {
+    assert.doesNotMatch(error.message, /SECRET123/)
+    assert.match(error.message, /token=/)
+    return true
+  })
+})
+
+test('accept CLI honors dashboard base and version overrides on data routes', async () => {
+  const hits: string[] = []
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url || '/', 'http://127.0.0.1')
+    hits.push(url.pathname)
+    if (url.pathname.endsWith('/data') || url.pathname.includes('/data/')) {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify(REPORT))
+      return
+    }
+    if (url.pathname.includes('/settings')) {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ fields: [{ key: 'weights.static' }], values: { 'weights.static': 0.3 } }))
+      return
+    }
+    res.writeHead(200, { 'content-type': 'text/html' })
+    res.end('<input name="weights.static"><input name="minSamples"><input name="adviceNoiseFloor">')
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address() as import('node:net').AddressInfo
+  const home = await mkdtemp(path.join(tmpdir(), 'sev-cli-home-'))
+  const dataDir = await makeDataDir(true)
+  try {
+    const result = await runNode('src/scripts/accept.mts', [`http://127.0.0.1:${port}`, '--data-dir', dataDir], {
+      DSH_HOME: home,
+      DSH_SKILL_EVAL_BASE: '/metrics',
+      DSH_SKILL_EVAL_VERSION: '9.9.9',
+    })
+    assert.equal(result.code, 0, result.stdout + result.stderr)
+    assert.ok(hits.includes('/metrics/data'), hits.join(' '))
+    assert.ok(hits.includes('/metrics/data/9.9.9'), hits.join(' '))
+    assert.equal(
+      hits.some((hit) => hit.startsWith('/skill-eval/')),
+      false,
+      hits.join(' '),
+    )
+  } finally {
+    await waitClose(server)
+    await rm(home, { recursive: true, force: true })
+    await rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('accept CLI reports malformed JSON as a response failure, not unreachable', async () => {
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url || '/', 'http://127.0.0.1')
+    if (url.pathname.endsWith('/data') || url.pathname.includes('/data/')) {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end('{bad')
+      return
+    }
+    if (url.pathname.includes('/settings')) {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ fields: [{ key: 'weights.static' }], values: { 'weights.static': 0.3 } }))
+      return
+    }
+    res.writeHead(200, { 'content-type': 'text/html' })
+    res.end('<input name="weights.static"><input name="minSamples"><input name="adviceNoiseFloor">')
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address() as import('node:net').AddressInfo
+  const home = await mkdtemp(path.join(tmpdir(), 'sev-cli-home-'))
+  const dataDir = await makeDataDir(true)
+  try {
+    const result = await runNode('src/scripts/accept.mts', [`http://127.0.0.1:${port}`, '--data-dir', dataDir], {
+      DSH_HOME: home,
+    })
+    assert.notEqual(result.code, 0)
+    assert.match(result.stdout, /report-fetch/)
+    assert.doesNotMatch(result.stdout, /report-fetch.*unreachable/i)
+    assert.doesNotMatch(result.stdout, /UNREACHABLE/)
+    assert.doesNotMatch(result.stdout, /predates the versioned alias/)
+  } finally {
+    await waitClose(server)
+    await rm(home, { recursive: true, force: true })
+    await rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('accept CLI fails for an explicit existing-but-empty data dir', async () => {
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url || '/', 'http://127.0.0.1')
+    if (url.pathname.endsWith('/data') || url.pathname.includes('/data/')) {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify(REPORT))
+      return
+    }
+    if (url.pathname.includes('/settings')) {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ fields: [{ key: 'weights.static' }], values: { 'weights.static': 0.3 } }))
+      return
+    }
+    res.writeHead(200, { 'content-type': 'text/html' })
+    res.end('<input name="weights.static"><input name="minSamples"><input name="adviceNoiseFloor">')
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address() as import('node:net').AddressInfo
+  const home = await mkdtemp(path.join(tmpdir(), 'sev-cli-home-'))
+  const dataDir = await makeDataDir(false)
+  try {
+    const result = await runNode('src/scripts/accept.mts', [`http://127.0.0.1:${port}`, '--data-dir', dataDir], {
+      DSH_HOME: home,
+    })
+    assert.notEqual(result.code, 0)
+    assert.match(result.stdout, /\[FAIL\] files/)
+    assert.match(result.stdout, /explicit data directory|no skill-eval data/i)
+  } finally {
+    await waitClose(server)
+    await rm(home, { recursive: true, force: true })
+    await rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('accept CLI preserves the UNREACHABLE hint when file checks also fail', async () => {
+  const home = await mkdtemp(path.join(tmpdir(), 'sev-cli-home-'))
+  try {
+    const result = await runNode('src/scripts/accept.mts', ['http://127.0.0.1:1'], { DSH_HOME: home })
+    assert.notEqual(result.code, 0)
+    assert.match(result.stdout, /UNREACHABLE/)
+    assert.match(result.stdout, /DSH_WEB_URL/)
+    assert.doesNotMatch(result.stdout, /predates the versioned alias/)
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('verify-live CLI classifies unreachable hosts and redacts malformed-URL tokens', async () => {
+  const home = await mkdtemp(path.join(tmpdir(), 'sev-cli-home-'))
+  try {
+    const dead = await runNode('src/scripts/verify-live.mts', ['http://127.0.0.1:1'], { DSH_HOME: home })
+    assert.notEqual(dead.code, 0)
+    assert.match(dead.stdout, /UNREACHABLE/)
+    assert.doesNotMatch(dead.stdout, /restart DeepSeek Harness/)
+
+    const leak = await runNode('src/scripts/verify-live.mts', ['http://bad host/?token=SECRET123'], {
+      DSH_HOME: home,
+    })
+    assert.notEqual(leak.code, 0)
+    assert.match(leak.stdout, /versioned-json/)
+    assert.doesNotMatch(leak.stdout + leak.stderr, /SECRET123/)
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('verify-live report-contract compares route shape, not only invocation counts', async () => {
+  const dataDir = await mkdtemp(path.join(tmpdir(), 'sev-cli-vdata-'))
+  await mkdir(path.join(dataDir, 'reports', 'turns'), { recursive: true })
+  const NEW = { ...REPORT, dataDir }
+  const OLD = {
+    dataDir,
+    totals: { invocations: 1 },
+    scoring: REPORT.scoring,
+    skills: [{ skill: 'a', score: { total: 60, ci: { low: 50, high: 70 }, grade: 'D', dimensions: {} } }],
+  }
+  await writeFile(path.join(dataDir, 'reports', 'latest.json'), JSON.stringify(NEW))
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url || '/', 'http://127.0.0.1')
+    if (url.pathname === '/skill-eval/data/1.30.0') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify(NEW))
+      return
+    }
+    if (url.pathname === '/skill-eval/data') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify(OLD))
+      return
+    }
+    if (url.pathname === '/skill-eval/settings/1.30.0') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ fields: [{ key: 'weights.static' }], values: { 'weights.static': 30 } }))
+      return
+    }
+    if (url.pathname === '/skill-eval/board/1.30.0') {
+      res.writeHead(200, { 'content-type': 'text/html' })
+      res.end('<html>Next steps What the evidence supports Screened edits config</html>')
+      return
+    }
+    if (url.pathname === '/skill-eval/board/1.30.0/config') {
+      res.writeHead(200, { 'content-type': 'text/html' })
+      res.end(
+        '<input name="weights.static"><input name="thresholds.excellent"><input name="tokenBudgetPerLoad"><input name="adviceNoiseFloor">',
+      )
+      return
+    }
+    res.writeHead(404, { 'content-type': 'text/plain' })
+    res.end('not found')
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address() as import('node:net').AddressInfo
+  const home = await mkdtemp(path.join(tmpdir(), 'sev-cli-home-'))
+  try {
+    const result = await runNode('src/scripts/verify-live.mts', [`http://127.0.0.1:${port}`], { DSH_HOME: home })
+    assert.notEqual(result.code, 0, result.stdout)
+    assert.match(result.stdout, /\[FAIL\] report-contract/)
+    assert.doesNotMatch(result.stdout, /PASS — the running host/)
+  } finally {
+    await waitClose(server)
+    await rm(home, { recursive: true, force: true })
+    await rm(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('trigger CLI flushes large JSON output before exiting', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'sev-cli-trigger-'))
+  const catalog = path.join(dir, 'catalog.json')
+  const cases = path.join(dir, 'cases.json')
+  const skills = Array.from({ length: 1200 }, (_, index) => ({
+    name: 'skill-' + index,
+    description: 'Use when handling topic' + index + ' ' + 'x'.repeat(400),
+  }))
+  await writeFile(catalog, JSON.stringify(skills))
+  await writeFile(cases, JSON.stringify([{ prompt: 'no-match-zzz', expect: null }]))
+  try {
+    const result = await runNode('src/scripts/trigger.mts', [
+      '--cases',
+      cases,
+      '--catalog',
+      catalog,
+      '--format',
+      'json',
+    ])
+    assert.equal(result.code, 0, result.stderr)
+    assert.ok(result.stdout.length > 65536, 'stdout was truncated to ' + result.stdout.length)
+    const parsed = JSON.parse(result.stdout)
+    assert.equal(parsed.results.length, 1)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('trigger CLI escapes pipes and newlines in every markdown table cell', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'sev-cli-trigger-md-'))
+  const catalog = path.join(dir, 'catalog.json')
+  const cases = path.join(dir, 'cases.json')
+  await writeFile(catalog, JSON.stringify([{ name: 'alpha', description: 'Use when handling widget requests.' }]))
+  await writeFile(
+    cases,
+    JSON.stringify([
+      { prompt: 'widget\nsecond line', expect: 'alpha' },
+      { prompt: 'widget', expect: 'a | b' },
+    ]),
+  )
+  try {
+    const result = await runNode('src/scripts/trigger.mts', [
+      '--cases',
+      cases,
+      '--catalog',
+      catalog,
+      '--format',
+      'markdown',
+    ])
+    assert.notEqual(result.code, 0)
+    assert.match(result.stdout, /widget<br>second line/)
+    assert.match(result.stdout, /a \\\| b/)
+    const tableRows = result.stdout.split('\n').filter((line) => line.startsWith('|'))
+    assert.equal(tableRows.length, 4, result.stdout)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('trigger CLI rejects missing flag values and invalid formats', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'sev-cli-trigger-args-'))
+  const cases = path.join(dir, 'cases.json')
+  await writeFile(cases, JSON.stringify([{ prompt: 'no-match-zzz', expect: null }]))
+  try {
+    const missing = await runNode('src/scripts/trigger.mts', ['--cases', cases, '--catalog'])
+    assert.notEqual(missing.code, 0)
+    assert.match(missing.stderr + missing.stdout, /--catalog.*requires a value/i)
+
+    const format = await runNode('src/scripts/trigger.mts', ['--cases', cases, '--format', 'xml'])
+    assert.notEqual(format.code, 0)
+    assert.match(format.stderr + format.stdout, /--format|format/i)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
   }
 })

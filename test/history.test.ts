@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { buildHistory, buildImpact, renderHistoryMarkdown, renderImpactMarkdown } from '../src/lib/history.ts'
+import { mcpServers, runsOf } from '../src/lib/runs.ts'
 import type { StoredRecord } from '../src/lib/types.ts'
 
 const now = 1_700_000_000_000
@@ -177,4 +178,126 @@ test('impact honours custom minSamples and renders scoreImpact summary', () => {
   assert.match(text, /89(\.0)?/)
   assert.match(text, /\+20\.5/)
   assert.match(text, /improved/)
+})
+
+test('impact includes a load at exactly the edit timestamp on the after side', () => {
+  const recs = records([
+    { calls: 2, errors: 1 },
+    { calls: 2, errors: 1 },
+    { calls: 2, errors: 0 },
+    { calls: 2, errors: 0 },
+  ])
+  // The third skill record and its window sit at now + 2_000 (index 4/5).
+  const editAt = recs[4].at
+  recs.push({
+    t: 'edit',
+    at: editAt,
+    skill: 'pdf-tools',
+    verdict: 'accept',
+    dimension: 'reliability',
+    hypothesis: 'same-millisecond edit',
+  })
+  const comparison = buildImpact(recs, 'pdf-tools').comparisons[0]
+  assert.equal(comparison.before.loads, 2)
+  assert.equal(comparison.after.loads, 2, 'the load at edit.at belongs to the after side')
+  assert.equal(comparison.verdict, 'improved')
+})
+
+test('runsOf excludes pre-reset loads and windows in append order', () => {
+  const records: StoredRecord[] = [
+    { t: 'skill', at: 100, sessionId: 's', skill: 'a', callId: 'c1', windowId: 'w1', ok: true },
+    {
+      t: 'window',
+      at: 100,
+      windowId: 'w1',
+      sessionId: 's',
+      skill: 'a',
+      toolCalls: 5,
+      errors: 4,
+      errorNames: [],
+      corrections: [],
+      otherSkills: [],
+      turnEnded: true,
+      truncated: false,
+      closeReason: 'user-turn',
+    },
+    { t: 'reset', at: 100, skill: 'a' },
+    { t: 'skill', at: 100, sessionId: 's', skill: 'a', callId: 'c2', windowId: 'w2', ok: true },
+    {
+      t: 'window',
+      at: 100,
+      windowId: 'w2',
+      sessionId: 's',
+      skill: 'a',
+      toolCalls: 1,
+      errors: 0,
+      errorNames: [],
+      corrections: [],
+      otherSkills: [],
+      turnEnded: true,
+      truncated: false,
+      closeReason: 'user-turn',
+    },
+    // A late re-persist of the pre-reset window appends after the reset marker.
+    {
+      t: 'window',
+      at: 200,
+      windowId: 'w1',
+      sessionId: 's',
+      skill: 'a',
+      toolCalls: 5,
+      errors: 4,
+      errorNames: [],
+      corrections: [],
+      otherSkills: [],
+      turnEnded: true,
+      truncated: false,
+      closeReason: 'user-turn',
+    },
+  ]
+  const run = runsOf(records, new Map([['a', 80]]), { excellent: 90, good: 80, pass: 70 }, 3, 0)[0]
+  assert.equal(run.loads, 1)
+  assert.equal(run.closed, 1)
+  assert.equal(run.toolCalls, 1)
+  assert.equal(run.errors, 0)
+})
+
+test('mcpServers reports zero average latency for zero-ms tool calls', () => {
+  const rows = mcpServers([
+    {
+      stats: {
+        mcp: {
+          srv: {
+            calls: 1,
+            errors: 0,
+            ms: 0,
+            windows: 1,
+            samples: [0],
+            tools: { t: { calls: 1, errors: 0, ms: 0, samples: [0] } },
+          },
+        },
+      },
+    },
+  ])
+  assert.equal(rows[0].avgMs, 0)
+  assert.equal(rows[0].tools[0].avgMs, 0)
+})
+
+test('history orders loads chronologically before comparing halves', () => {
+  const chronological = records([
+    { calls: 2, errors: 1 },
+    { calls: 2, errors: 1 },
+    { calls: 2, errors: 0 },
+    { calls: 2, errors: 0 },
+  ])
+  // Keep each skill+window pair together, but append them out of time order.
+  const order = [3, 0, 2, 1]
+  const shuffled: StoredRecord[] = order.flatMap((index) => [chronological[index * 2], chronological[index * 2 + 1]])
+  const history = buildHistory(shuffled, 'pdf-tools')
+  assert.equal(history.trend, 'improving', history.note)
+  assert.deepEqual(
+    history.loads.map((load) => load.at),
+    [0, 1, 2, 3].map((index) => chronological[index * 2].at),
+    'loads are returned in chronological order',
+  )
 })

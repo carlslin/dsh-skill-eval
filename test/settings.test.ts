@@ -119,6 +119,77 @@ test('zero total weights are rejected instead of silently producing NaN scores',
   )
 })
 
+test('an all-zero weight set reports one error and returns no weight values', () => {
+  const { values, errors } = normalizeSettings({
+    'weights.static': '0',
+    'weights.reliability': '0',
+    'weights.effectiveness': '0',
+    'weights.efficiency': '0',
+  })
+  assert.deepEqual(
+    errors.map((error) => error.key),
+    ['weights.total'],
+  )
+  for (const key of ['weights.static', 'weights.reliability', 'weights.effectiveness', 'weights.efficiency']) {
+    assert.equal(key in values, false, key + ' must not be returned for apply')
+  }
+  const cfg = { weights: { static: 30, reliability: 25, effectiveness: 30, efficiency: 15 } }
+  applySettings(cfg, values)
+  assert.deepEqual(cfg.weights, { static: 30, reliability: 25, effectiveness: 30, efficiency: 15 })
+})
+
+test('out-of-order thresholds are rejected with one error and no threshold values', () => {
+  const { values, errors } = normalizeSettings({
+    'thresholds.excellent': '70',
+    'thresholds.good': '80',
+    'thresholds.pass': '90',
+  })
+  assert.deepEqual(
+    errors.map((error) => error.key),
+    ['thresholds.order'],
+  )
+  for (const key of ['thresholds.excellent', 'thresholds.good', 'thresholds.pass']) {
+    assert.equal(key in values, false, key + ' must not be returned for apply')
+  }
+  const partial = normalizeSettings({ 'thresholds.excellent': '70', 'thresholds.good': '80' })
+  assert.deepEqual(
+    partial.errors.map((error) => error.key),
+    ['thresholds.order'],
+  )
+  assert.deepEqual(
+    normalizeSettings({ 'thresholds.excellent': '90', 'thresholds.good': '80', 'thresholds.pass': '70' }).errors,
+    [],
+  )
+})
+
+test('normalizeSettings rejects fractional integer schema fields', () => {
+  const { values, errors } = normalizeSettings({
+    windowTtlMs: 60_000.5,
+    'thresholds.excellent': 90.5,
+    'thresholds.good': 80.5,
+    'thresholds.pass': 70.5,
+    tokenBudgetPerLoad: 1000.5,
+    pruneMaxScore: 60.5,
+    mcpP95Ms: 100.5,
+    mcpToolP95Ms: 100.5,
+    mcpErrorRatePercent: 20.5,
+    mcpToolErrorRatePercent: 30.5,
+  })
+  assert.deepEqual(errors.map((error) => error.key).sort(), [
+    'mcpErrorRatePercent',
+    'mcpP95Ms',
+    'mcpToolErrorRatePercent',
+    'mcpToolP95Ms',
+    'pruneMaxScore',
+    'thresholds.excellent',
+    'thresholds.good',
+    'thresholds.pass',
+    'tokenBudgetPerLoad',
+    'windowTtlMs',
+  ])
+  assert.deepEqual(values, {})
+})
+
 test('overrides save, load (sync and async) and re-apply to a config object', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'skill-eval-settings-'))
   try {

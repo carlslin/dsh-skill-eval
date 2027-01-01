@@ -54,13 +54,25 @@ export async function listTurnReports(dir: string): Promise<TurnReportRow[]> {
       // The slug carries the turn the board was written for; turnLoads[0] is
       // the global newest load and can belong to another session.
       const parsed = slug.match(/^(.*)-t(\d+|unspecified)$/)
+      const recordedTurn = report?.turn && typeof report.turn === 'object' ? report.turn : null
+      const recordedSessionId =
+        recordedTurn && typeof recordedTurn.sessionId === 'string' && recordedTurn.sessionId.length > 0
+          ? recordedTurn.sessionId
+          : null
+      const recordedTurnNumber =
+        recordedTurn && Number.isFinite(Number(recordedTurn.turn)) ? Number(recordedTurn.turn) : null
       rows.push({
         file: name,
         slug,
         bytes: info.size,
         at: info.mtimeMs,
-        sessionId: parsed ? parsed[1] : (report?.turnLoads?.[0]?.sessionId ?? null),
-        turn: parsed && parsed[2] !== 'unspecified' ? Number(parsed[2]) : (report?.turnLoads?.[0]?.turn ?? null),
+        // The filename is deliberately shortened to the last 40 chars, so a
+        // current compact snapshot must be trusted for the full session id.
+        // Legacy full-report snapshots have no `turn` field and keep parsing.
+        sessionId: recordedSessionId ?? (parsed ? parsed[1] : (report?.turnLoads?.[0]?.sessionId ?? null)),
+        turn:
+          recordedTurnNumber ??
+          (parsed && parsed[2] !== 'unspecified' ? Number(parsed[2]) : (report?.turnLoads?.[0]?.turn ?? null)),
         skills: (report?.skills ?? []).slice(0, 4).map((skill: { skill: string }) => skill.skill),
         totals: report?.totals ?? null,
       })
@@ -226,11 +238,17 @@ export function createSnapshots({
           await ensurePrivateDir(turnsDir)
           for (const turnEntry of turnEntries) {
             const slug = turnSlug(turnEntry)
+            const turnNames = new Set(Array.isArray(turnEntry.skills) ? turnEntry.skills : [])
+            const pickedSkills = report.skills.filter((entry) => turnNames.has(entry.skill))
+            const turnMarkdown =
+              turnNames.size > 0 && pickedSkills.length !== report.skills.length
+                ? renderMarkdown({ ...report, skills: pickedSkills })
+                : markdown
             await writeAtomic(
               path.join(turnsDir, `${slug}.json`),
               JSON.stringify(compactTurnSnapshot(report, turnEntry), null, 2),
             )
-            await writeAtomic(path.join(turnsDir, `${slug}.md`), markdown)
+            await writeAtomic(path.join(turnsDir, `${slug}.md`), turnMarkdown)
           }
           const keep = keepCount()
           if (keep > 0) {
@@ -271,22 +289,29 @@ export function createSnapshots({
         running = null
         if (pending || pendingTurns.length > 0) {
           pending = false
-          void request()
+          // Schedule another write without inventing a null context: a
+          // context-less request means "newest turn", which would mislabel an
+          // unrelated turn whenever a concurrent request arrives mid-build.
+          schedule()
         }
       }
     })()
     return running
   }
 
-  function request(context?: TurnKey): void {
-    if (disposed) return
-    if (turnsEnabled()) pendingTurns.push(context ?? null)
-    if (timer) return
+  function schedule(): void {
+    if (disposed || timer) return
     timer = setTimeout(() => {
       timer = null
       void run()
     }, debounceMs)
     if (typeof timer.unref === 'function') timer.unref()
+  }
+
+  function request(context?: TurnKey): void {
+    if (disposed) return
+    if (turnsEnabled()) pendingTurns.push(context ?? null)
+    schedule()
   }
 
   return {

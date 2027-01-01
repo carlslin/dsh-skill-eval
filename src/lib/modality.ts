@@ -11,7 +11,10 @@ const PROCEDURE_MARKERS = [
   /\bmcp__\w+/,
   /```(?:bash|sh|zsh|shell|console|powershell|ps1)\b/i,
   /`(?:Bash|Read|Write|Edit|Glob|Grep|WebFetch|Task)`/,
-  /\b(?:bash|terminal)\b/i,
+  /\b(?:use|run|open|invoke|call|execute|launch)\s+(?:the\s+)?(?:bash|terminal)\b/i,
+  /\b(?:in|with|via|from)\s+(?:the\s+)?bash\b/i,
+  /\b(?:bash|terminal)\s+(?:script|command|shell|session|window|prompt|tool|console)\b/i,
+  /`(?:bash|terminal)`/i,
   /\b(?:read|write|edit|glob|grep)\s+tool\b/i,
   /\b(?:run|execute|invoke|call)\s+(?:the\s+)?(?:script|command|tool)s?\b/i,
   /(?:运行|执行|调用).{0,12}?(?:脚本|命令|工具)/,
@@ -30,8 +33,7 @@ export function classifySkillModality(input: ModalityInput = {}): SkillModality 
   const content = typeof input.content === 'string' ? input.content : ''
   if (content.trim().length === 0) return 'unknown'
   const name = typeof input.name === 'string' ? input.name : ''
-  const path = typeof input.path === 'string' ? input.path : ''
-  if (PROCEDURE_MARKERS.some((re) => re.test(content)) || /\/scripts\//.test(path)) return 'procedure'
+  if (PROCEDURE_MARKERS.some((re) => re.test(content))) return 'procedure'
   if (FORMAT_MARKERS.test(name + '\n' + content)) return 'format'
   if (ADVISORY_MARKERS.test(name + '\n' + content)) return 'advisory'
   return 'unknown'

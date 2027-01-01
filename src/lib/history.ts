@@ -32,7 +32,16 @@ function shapeLoad(sample: FoldedSample) {
 /** Chronological load history for one skill, with a half-over-half trend. */
 export function buildHistory(records: readonly StoredRecord[], skill: string) {
   const group = foldSamples(records).find((item) => item.skill === skill)
-  const samples = group ? group.samples : []
+  const samples = group
+    ? [...group.samples].sort((a, b) => {
+        const atA = Number(a.at)
+        const atB = Number(b.at)
+        if (!Number.isFinite(atA) && !Number.isFinite(atB)) return 0
+        if (!Number.isFinite(atA)) return 1
+        if (!Number.isFinite(atB)) return -1
+        return atA - atB
+      })
+    : []
   const loads = samples.map(shapeLoad)
   const withWindow = loads.filter((load) => load.calls !== null)
   const split = Math.floor(withWindow.length / 2)
@@ -74,7 +83,7 @@ export function buildImpact(records: readonly StoredRecord[], skill: string, opt
   const comparisons = edits.map((edit) => {
     const judged = samples.filter((s) => s.window || !s.ok)
     const before = judged.filter((sample) => sample.at < edit.at)
-    const after = judged.filter((sample) => sample.at > edit.at)
+    const after = judged.filter((sample) => sample.at >= edit.at)
     const rateOf = (list: FoldedSample[]) => rate(list, (sample) => !sample.ok || (sample.window?.errors ?? 0) > 0)
     const beforeRate = rateOf(before)
     const afterRate = rateOf(after)

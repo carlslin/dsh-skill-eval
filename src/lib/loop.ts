@@ -96,31 +96,36 @@ export function buildLoopPlan(report: LoopReportView | null | undefined, options
   }
 
   const budget = Math.max(1, Math.min(Number(target.adviceBudget) || budgetMax, budgetMax))
+  const exploration = target.exploration ?? null
   const actionable = [...(target.advice ?? [])]
     .filter((item) => item.severity === 'critical' || item.severity === 'warning')
     .sort((a, b) => (SEVERITY_ORDER[a.severity] ?? 3) - (SEVERITY_ORDER[b.severity] ?? 3))
-  const chosen = actionable.slice(0, budget)
-  const exploration = target.exploration ?? null
+  const chosen = (
+    exploration ? actionable.filter((item) => item.dimension === exploration.suggestion) : actionable
+  ).slice(0, budget)
+  const dimension = exploration ? exploration.suggestion : (chosen[0]?.dimension ?? null)
 
   const steps: LoopStep[] = []
-  if (chosen.length === 0) {
+  if (chosen.length === 0 && !exploration) {
     steps.push({
       kind: 'measure',
       title: `No actionable fix within the budget for ${target.skill}`,
       detail: `The evidence is ${scoreLine(target)}${target.score?.provisional ? ' (provisional)' : ''}. Keep using the skill and re-run the loop once ${reloads} more load(s) are recorded, or prune it if it stays low.`,
     })
   } else {
-    steps.push({
-      kind: 'edit',
-      title: `Apply ${chosen.length === 1 ? 'one attributable edit' : `${chosen.length} edits`} (budget ${budget})`,
-      detail: chosen.map((item) => `[${item.severity}] ${item.title} — ${item.fix}`).join('\n'),
-    })
-    const dimension = exploration ? exploration.suggestion : (chosen[0]?.dimension ?? null)
-    steps.push({
+    if (chosen.length > 0) {
+      steps.push({
+        kind: 'edit',
+        title: `Apply ${chosen.length === 1 ? 'one attributable edit' : `${chosen.length} edits`} (budget ${budget})`,
+        detail: chosen.map((item) => `[${item.severity}] ${item.title} — ${item.fix}`).join('\n'),
+      })
+    }
+    const review: LoopStep = {
       kind: 'review',
       title: 'Screen the edit before applying it',
       detail: `Call skill_eval_review {skill:"${target.skill}", dimension:"${dimension ?? 'static'}", hypothesis:"<what should improve and how you will measure it>", diff:"<the change>"}. A reject verdict means the edit leaks task-specific knowledge; revise instead of applying.`,
-    })
+    }
+    if (chosen.length > 0) steps.push(review)
     if (exploration) {
       steps.push({
         kind: 'explore',
@@ -128,9 +133,13 @@ export function buildLoopPlan(report: LoopReportView | null | undefined, options
         detail: `${exploration.reason}; make this edit about "${exploration.suggestion}" instead.`,
       })
     }
+    if (chosen.length === 0) steps.push(review)
     steps.push({
       kind: 'measure',
-      title: `Apply, then re-measure after ~${reloads} load(s)`,
+      title:
+        chosen.length > 0
+          ? `Apply, then re-measure after ~${reloads} load(s)`
+          : `Make the ${exploration?.suggestion ?? 'next'} edit, then re-measure after ~${reloads} load(s)`,
       detail: `Current state: ${scoreLine(target)}. Compare the next report's score/CI for this skill; only keep the change when the interval moves, not when the point estimate does.`,
     })
   }
@@ -141,7 +150,7 @@ export function buildLoopPlan(report: LoopReportView | null | undefined, options
     budget,
     chosen,
     exploration,
-    dimension: exploration ? exploration.suggestion : (chosen[0]?.dimension ?? null),
+    dimension,
     steps,
     empty: false as const,
   }

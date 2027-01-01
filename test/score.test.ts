@@ -13,6 +13,7 @@ import {
   staticProfile,
 } from '../src/lib/score.ts'
 import type { Sample, Tokens, WindowRecord } from '../src/lib/types.ts'
+import { bootstrapCI } from '../src/lib/stats.ts'
 
 const GOOD_SKILL = {
   name: 'pdf-tools',
@@ -563,4 +564,49 @@ test('staticProfile emits non-null contentHash when only whenToUse is set', () =
   const b = staticProfile({ name: 'x', description: '', whenToUse: 'Use for beta.' }, { content: '' })
   assert.ok(a?.contentHash && b?.contentHash, 'whenToUse-only skill gets contentHash')
   assert.notEqual(a.contentHash, b.contentHash, 'whenToUse change alters contentHash')
+})
+
+test('isCorrection ignores negated praise but catches late pushback', () => {
+  for (const text of ['没有问题，很好', '没什么问题，很好', 'Looks good, nothing wrong.', 'Nothing is wrong.']) {
+    assert.equal(isCorrection(text), false, text)
+  }
+  for (const text of ['x'.repeat(500) + ' 不对', 'x'.repeat(500) + ' this is wrong']) {
+    assert.equal(isCorrection(text), true, text)
+  }
+})
+
+test('feedback categories keep numeric counts for prototype-like names', () => {
+  const categories: Record<string, number> = Object.create(null)
+  categories['__proto__'] = 2
+  categories['constructor'] = 1
+  categories.normal = 3
+  const stats = aggregate([
+    {
+      at: 1,
+      ok: true,
+      loadMs: 10,
+      window: {
+        toolCalls: 1,
+        errors: 0,
+        corrections: [],
+        otherSkills: [],
+        turnEnded: true,
+        feedback: { positive: 0, negative: 1, categories, notes: [] },
+      },
+    },
+  ])
+  assert.equal(Object.getPrototypeOf(stats.feedback.categories), null)
+  assert.equal(stats.feedback.categories['__proto__'], 2)
+  assert.equal(stats.feedback.categories.constructor, 1)
+  assert.equal(stats.feedback.categories.normal, 3)
+})
+
+test('bootstrapCI honours configured resample counts from 1 to 19', () => {
+  const mean = (draw: number[]) => draw.reduce((sum, value) => sum + value, 0) / draw.length
+  for (const resamples of [1, 5, 19]) {
+    const ci = bootstrapCI([1, 2, 3, 4], mean, { resamples, seed: 1 })
+    assert.ok(ci, `resamples=${resamples}`)
+    assert.equal(ci.resamples, resamples)
+  }
+  assert.equal(bootstrapCI([1, 2, 3, 4], mean, { resamples: 0, seed: 1 }), null)
 })

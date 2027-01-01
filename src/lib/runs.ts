@@ -185,7 +185,7 @@ export function mcpServers(entries: ReadonlyArray<{ stats: { mcp?: Stats['mcp'] 
         calls: stats.calls,
         errors: stats.errors,
         errorRate: stats.calls > 0 ? stats.errors / stats.calls : 0,
-        avgMs: stats.calls > 0 && stats.ms ? Math.round(stats.ms / stats.calls) : null,
+        avgMs: stats.calls > 0 ? Math.round((Number(stats.ms) || 0) / stats.calls) : null,
         p50Ms: toolPercentile(stats.samples, 50),
         p95Ms: toolPercentile(stats.samples, 95),
       }))
@@ -218,6 +218,28 @@ export function runsOf(
 ) {
   const bySession = new Map<string, Run>()
   const windowsBySession = new Map<string, Map<string, StoredRecord>>()
+  // Resets are append-only markers: use stream position, matching foldSamples.
+  const resetIndex = new Map<string, number>()
+  for (let index = 0; index < records.length; index += 1) {
+    const record = records[index]
+    if (!record || record.t !== 'reset' || typeof record.skill !== 'string' || !Number.isFinite(Number(record.at))) {
+      continue
+    }
+    resetIndex.set(record.skill, index)
+  }
+  // Windows belonging to a load that a later reset excludes must stay out even
+  // if the window record itself is re-persisted after the reset marker (late
+  // feedback or turn-end updates append a newer record for the same windowId).
+  const excludedWindowIds = new Set<string>()
+  for (let index = 0; index < records.length; index += 1) {
+    const record = records[index]
+    if (!record || record.t !== 'skill' || typeof record.skill !== 'string') continue
+    const resetAt = resetIndex.get(record.skill)
+    if (resetAt === undefined || index >= resetAt) continue
+    if (typeof record.windowId === 'string' && record.windowId.length > 0) {
+      excludedWindowIds.add(record.windowId)
+    }
+  }
   const touch = (sessionId: unknown) => {
     if (typeof sessionId !== 'string' || sessionId.length === 0) return null
     let run = bySession.get(sessionId)
@@ -242,10 +264,15 @@ export function runsOf(
     }
     return run
   }
-  for (const record of records) {
+  for (let index = 0; index < records.length; index += 1) {
+    const record = records[index]
     if (!record || typeof record !== 'object') continue
     if (typeof record.sessionId !== 'string' || record.sessionId.length === 0) continue
     if (record.t === 'skill') {
+      if (typeof record.skill === 'string') {
+        const resetAt = resetIndex.get(record.skill)
+        if (resetAt !== undefined && index < resetAt) continue
+      }
       const run = touch(record.sessionId)
       if (!run) continue
       run.loads += 1
@@ -253,6 +280,11 @@ export function runsOf(
       run.firstAt = run.firstAt === null ? record.at : Math.min(run.firstAt, record.at)
       run.lastAt = run.lastAt === null ? record.at : Math.max(run.lastAt, record.at)
     } else if (record.t === 'window') {
+      if (typeof record.windowId === 'string' && excludedWindowIds.has(record.windowId)) continue
+      if (typeof record.skill === 'string') {
+        const resetAt = resetIndex.get(record.skill)
+        if (resetAt !== undefined && index < resetAt) continue
+      }
       touch(record.sessionId)
       const bucket = windowsBySession.get(record.sessionId) ?? new Map<string, StoredRecord>()
       // One window is persisted at turn end and again when it closes: keep the

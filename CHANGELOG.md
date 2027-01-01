@@ -1,5 +1,35 @@
 # Changelog
 
+## Unreleased — backtest round
+
+- **Accuracy.** Catalog reports now honor the calling agent's skill scope (tool,
+  command, board/snapshot fallback), keep active-skill classification
+  independent of `sinceDays`, check reference integrity for unused skills, skip
+  rejected review proposals as version boundaries, fix A→B→A window-hash
+  attribution, and no longer drop loads at the edit timestamp from impact.
+- **Durability & consistency.** Feedback on open/retired windows persists with
+  per-message items across restarts, resets apply consistently to folds/runs by
+  append order, in-place store rewrites invalidate the read cache, model latency
+  zero is preserved, and invalid saved weights/threshold orders are dropped
+  instead of applied. Profile context fixes the host data directory.
+- **Snapshots & UI.** Per-turn markdown is filtered to that turn's skills,
+  concurrent settle requests cannot invent a board for another turn, long
+  session ids round-trip, origin reads enforce the Host allowlist, refreshes
+  coalesce, focus traps include `summary`, model filters recover, Markdown table
+  cells escape, Accept-Language honors q-values, and score colors follow
+  configured thresholds.
+- **Scoring & security.** Correction detection handles negated praise and late
+  pushback; feedback categories resist prototype keys; integrity/reference and
+  modality checks stop false positives; bootstrap honors low resample counts;
+  MCP slow-server advice needs a sample; validity counts only missing CIs; the
+  exploration loop keeps its chosen dimension consistent.
+- **CLI & packaging.** Acceptance/verification use base/version overrides,
+  classify malformed/unreachable responses correctly, never leak `?token=` or
+  trust stale bridge ports, authenticate under base-path prefixes, flush trigger
+  output, escape markdown/CSV cells, validate CLI arguments/data dirs, gate all
+  five bins, and scope e2e telemetry to the current run.
+- Tests: **539 passing**.
+
 ## 1.30.0 — Full catalog audit, content-hash versioning, model matrix & dark-mode fixes
 
 - **Full catalog audit & token tax.** Added `estimateCatalogTokens()`,

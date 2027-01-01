@@ -6,14 +6,17 @@ import { fileURLToPath } from 'node:url'
 import { after } from 'node:test'
 import { JSDOM } from 'jsdom'
 import { act } from 'react-dom/test-utils'
-import { createHost } from './helpers.ts'
+import { createHost, partial } from './helpers.ts'
 import type { Fake, Fn } from './helpers.ts'
 import { EventStore } from '../src/lib/store.ts'
 import { aggregate, bootstrapRate, scoreSkill, staticProfile } from '../src/lib/score.ts'
 import { buildAdvice, buildMcpAdvice } from '../src/lib/advice.ts'
 import { rankingOf } from '../src/lib/report.ts'
+import { buildSettingsPayload, createOriginGate, effectiveWeightError } from '../src/lib/http.ts'
+import { normalizeSettings } from '../src/lib/settings.ts'
 import { escapeHtml, escapeMdCell } from '../src/lib/html.ts'
-import { renderSummaryMarkdown } from '../src/lib/render.ts'
+import { renderHtml, renderMcpMarkdown, renderRunsMarkdown, renderSummaryMarkdown } from '../src/lib/render.ts'
+import type { Report } from '../src/lib/report.ts'
 import { resolveDataDir } from '../src/lib/store.ts'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -337,4 +340,155 @@ test('README badges pin this package version instead of live published latest', 
       `${name} must not use the live GitHub release badge`,
     )
   }
+})
+
+test('read origin gate rejects a rebinding Host even with same-origin fetch metadata', () => {
+  const gate = createOriginGate()
+  assert.equal(gate.trustedRead({ headers: {} }), true, 'header-less helper calls keep their old contract')
+  assert.equal(gate.trustedRead({ headers: { host: 'evil.example:60018', 'sec-fetch-site': 'same-origin' } }), false)
+  assert.equal(gate.trustedRead({ headers: { host: 'evil.example:60018' } }), false)
+  assert.equal(gate.trustedRead({ headers: { host: '127.0.0.1:60018', 'sec-fetch-site': 'same-origin' } }), true)
+  assert.equal(gate.trustedRead({ headers: { host: 'localhost:60018', 'sec-fetch-site': 'same-origin' } }), true)
+})
+
+test('all-zero weights yield one validation error across normalize and effective checks', () => {
+  const normalized = normalizeSettings({
+    'weights.static': 0,
+    'weights.reliability': 0,
+    'weights.effectiveness': 0,
+    'weights.efficiency': 0,
+  })
+  assert.equal(normalized.errors.length, 1)
+  assert.equal(normalized.errors[0].key, 'weights.total')
+  assert.equal(
+    effectiveWeightError(normalized.values, { static: 30, reliability: 25, effectiveness: 30, efficiency: 15 }),
+    null,
+    'effectiveWeightError must not duplicate the error normalizeSettings already reported',
+  )
+  // Partial zero updates still fail when the effective sum would be zero.
+  assert.ok(
+    effectiveWeightError({ 'weights.static': 0 }, { static: 0, reliability: 0, effectiveness: 0, efficiency: 0 }),
+  )
+})
+
+test('summary, MCP and runs markdown escape table cells and advice text', () => {
+  const nasty = 'evil|`\nnext'
+  const safe = "evil｜' next"
+  const baseAdvice = {
+    id: 'x',
+    severity: 'warning' as const,
+    dimension: 'static',
+    title: `title ${nasty}`,
+    evidence: `evidence ${nasty}`,
+    fix: `fix ${nasty}`,
+  }
+  const report = partial<Report>({
+    generatedAt: '2026-01-01T00:00:00.000Z',
+    dataDir: `/tmp/${nasty}`,
+    totals: { invocations: 1, skills: 1, closed: 1, open: 0, storeError: null },
+    scoring: { weightsPercent: { static: 30 }, thresholds: { excellent: 90, good: 80, pass: 70 } },
+    skills: [
+      {
+        skill: `skill${nasty}`,
+        stats: { loads: 1, correctionRate: 0, abandonRate: 0, errRate: 0, p50LoadMs: 1 },
+        score: { total: 80, grade: 'B', dimensions: {}, samples: 1, provisional: false },
+        advice: [baseAdvice],
+        topAdvice: [baseAdvice],
+      },
+    ],
+    mcpServers: [
+      {
+        server: `mcp${nasty}`,
+        health: 80,
+        grade: 'B',
+        calls: 1,
+        errors: 0,
+        errorRate: 0,
+        p50Ms: 1,
+        p95Ms: 2,
+        tools: [],
+      },
+    ],
+    mcpAdvice: [{ ...baseAdvice, server: `mcp${nasty}` }],
+    runs: [
+      {
+        sessionId: `sess${nasty}`,
+        lastAt: 1,
+        loads: 1,
+        toolCalls: 1,
+        errors: 0,
+        corrections: 0,
+        mcpCalls: 0,
+        mcpErrors: 0,
+        skills: [`run${nasty}`],
+        score: { total: 80, grade: 'B' },
+      },
+    ],
+  })
+  const summary = renderSummaryMarkdown(report)
+  for (const text of [summary, renderMcpMarkdown(report), renderRunsMarkdown(report)]) {
+    assert.equal(text.includes('evil|'), false, 'raw pipe leaked into markdown')
+    assert.equal(text.includes('evil`'), false, 'raw backtick leaked into markdown')
+    assert.equal(
+      text.split('\n').some((line) => line.trim() === 'next'),
+      false,
+      'raw newline leaked into markdown',
+    )
+  }
+  assert.ok(summary.includes(safe), 'escaped value should be present in summary')
+  assert.ok(renderRunsMarkdown(report).includes(safe))
+})
+
+test('standalone HTML score colors follow configured grade thresholds', () => {
+  const report = partial<Report>({
+    generatedAt: '2026-01-01T00:00:00.000Z',
+    dataDir: '/tmp',
+    totals: { invocations: 1, skills: 1, closed: 1, open: 0, storeError: null },
+    scoring: {
+      weightsPercent: { static: 30 },
+      thresholds: { excellent: 95, good: 85, pass: 75 },
+    },
+    skills: [
+      {
+        skill: 's',
+        score: {
+          total: 92,
+          grade: 'B',
+          provisional: false,
+          samples: 3,
+          ci: null,
+          dimensions: { static: 50, reliability: 50, effectiveness: 50, efficiency: 50 },
+        },
+        stats: { loads: 3, correctionRate: 0, abandonRate: 0, errRate: 0, p50LoadMs: 1 },
+        advice: [],
+      },
+    ],
+    runs: [],
+    mcpServers: [],
+    mcpAdvice: [],
+    edits: [],
+    loopPlans: [],
+    validity: null,
+  })
+  const html = renderHtml(report, { base: '/skill-eval', lang: 'en' })
+  assert.ok(html.includes('class="total" style="color:#5c9e2f"'), '92 with good=85 should not use the 90+ green')
+  assert.equal(html.includes('class="total" style="color:#2f9e44"'), false)
+})
+
+test('settings payload exposes board/config URLs for a custom dashboardPath', () => {
+  const payload = buildSettingsPayload([], {}, { dashboardPath: '/skill-metrics' }, '1.2.3') as unknown as {
+    pages?: { board?: string; config?: string }
+  }
+  assert.deepEqual(payload.pages, {
+    board: '/skill-metrics/board/1.2.3',
+    config: '/skill-metrics/board/1.2.3/config',
+  })
+  const fallback = buildSettingsPayload([], {}, {}, '1.2.3') as unknown as {
+    pages?: { board?: string; config?: string }
+  }
+  assert.deepEqual(fallback.pages, { board: '/skill-eval/board/1.2.3', config: '/skill-eval/board/1.2.3/config' })
+  const unversioned = buildSettingsPayload([], {}, { dashboardPath: '/x' }, null) as unknown as {
+    pages?: { board?: string; config?: string }
+  }
+  assert.deepEqual(unversioned.pages, { board: '/x', config: '/x/config' })
 })

@@ -60,6 +60,7 @@ async function fetchReport(url: string): Promise<ReportData> {
 }
 
 let loadInFlight = false
+let loadQueued = false
 let loadGeneration = 0
 
 function dataQuerySuffix(): string {
@@ -70,11 +71,22 @@ function dataQuerySuffix(): string {
 }
 
 function load() {
-  // Refresh can be clicked repeatedly and the popup polls; only one
-  // request may update the store, and only the newest request wins.
-  if (loadInFlight) return
+  // Refresh can be clicked repeatedly and the popup polls. Keep at most one
+  // request in flight, but remember a follow-up when a newer request arrives
+  // (range switch, settings save) instead of dropping it. The follow-up uses
+  // the current store state once the in-flight request settles.
+  loadGeneration += 1
+  if (loadInFlight) {
+    loadQueued = true
+    return
+  }
+  startLoad()
+}
+
+function startLoad() {
   loadInFlight = true
-  const generation = (loadGeneration += 1)
+  loadQueued = false
+  const generation = loadGeneration
   const suffix = dataQuerySuffix()
   const finish = (patch: Partial<AppState>) => {
     if (generation !== loadGeneration) return
@@ -96,7 +108,11 @@ function load() {
       finish({ loading: false, error: error && error.message ? error.message : String(error) })
     })
     .finally(() => {
-      if (generation === loadGeneration) loadInFlight = false
+      loadInFlight = false
+      if (loadQueued) {
+        loadQueued = false
+        startLoad()
+      }
     })
 }
 
@@ -121,6 +137,12 @@ function pagePath(kind: 'board' | 'config'): string {
     if (typeof value === 'string' && value) return value
   } catch {
     // fall back to the default route
+  }
+  try {
+    const hint = settingsPageHint(kind)
+    if (hint) return hint
+  } catch {
+    // settings may not be loaded yet
   }
   return kind === 'board' ? BOARD_URL : CONFIG_URL
 }

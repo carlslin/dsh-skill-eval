@@ -34,20 +34,27 @@ function TurnSkillCardPlain(props: TurnSlotProps) {
   return h(TurnSkillCardBody, props)
 }
 
+function turnNumberOf(turn: ClientCtx): number | null {
+  if (!turn) return null
+  if (typeof turn.turn === 'number') return turn.turn
+  if (typeof turn.number === 'number') return turn.number
+  if (typeof turn.index === 'number') return turn.index
+  return null
+}
+
 function TurnSkillCardBody(props: TurnSlotProps) {
   const { sessionId, turn, nodesSnapshot } = props
   const { lang, t } = useLang()
   const state = useStore()
+  const turnNumber = turnNumberOf(turn)
 
   const retryRef = useRef({ key: '', count: 0 })
   useEffect(() => {
     ensureReport()
-  }, [sessionId, turn && turn.turn])
+  }, [sessionId, turnNumber])
   // ensureReport() has a 10 s warm-cache window; a turn that settles inside it
   // has no turnLoads row yet and would render nothing forever. Retry twice.
   useEffect(() => {
-    const turnNumber =
-      typeof turn?.turn === 'number' ? turn.turn : typeof turn?.number === 'number' ? turn.number : null
     if (turnNumber === null) return undefined
     const data = state.data
     if (!data || !Array.isArray(data.turnLoads)) return undefined
@@ -58,21 +65,13 @@ function TurnSkillCardBody(props: TurnSlotProps) {
     retryRef.current.count += 1
     const timer = setTimeout(() => load(), 1200)
     return () => clearTimeout(timer)
-  }, [sessionId, turn, state.data, state.fetchedAt])
+  }, [sessionId, turn, turnNumber, state.data, state.fetchedAt])
 
   if (!turn) return null
   // `status` is 'closed' on current hosts; older/other builds may omit it or
   // use a different word, so only a clearly in-flight turn is skipped.
   const status = typeof turn.status === 'string' ? turn.status.toLowerCase() : ''
   if (status && /run|stream|pending|activ|progress/.test(status)) return null
-  const turnNumber =
-    typeof turn.turn === 'number'
-      ? turn.turn
-      : typeof turn.number === 'number'
-        ? turn.number
-        : typeof turn.index === 'number'
-          ? turn.index
-          : null
   if (turnNumber === null) return null
   const data = state.data
   const rows = ((data && data.turnLoads) || []).filter((row) => row.sessionId === sessionId && row.turn === turnNumber)

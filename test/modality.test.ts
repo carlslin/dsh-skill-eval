@@ -61,3 +61,26 @@ test('Chinese command language is procedure', () => {
     'procedure',
   )
 })
+
+test('ordinary terminal punctuation is not a procedure marker', () => {
+  assert.equal(
+    classifySkillModality({ name: 'prose', content: 'Keep output concise; avoid terminal punctuation.' }),
+    'format',
+  )
+})
+
+test('an ancestor scripts directory in the skill path does not force procedure', () => {
+  assert.equal(
+    classifySkillModality({
+      name: 'style',
+      path: '/repo/scripts/style/SKILL.md',
+      content: 'Compress every answer into a short style.',
+    }),
+    'format',
+  )
+})
+
+test('real shell context still classifies as procedure', () => {
+  assert.equal(classifySkillModality({ name: 'deploy', content: 'Run the command with bash.' }), 'procedure')
+  assert.equal(classifySkillModality({ name: 'deploy', content: 'Open the terminal and run the build.' }), 'procedure')
+})

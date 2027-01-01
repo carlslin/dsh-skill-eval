@@ -33,9 +33,7 @@ function ReportOverlay() {
     if (event.key !== 'Tab') return
     const root = dialogRef.current
     if (!root) return
-    const nodes = [
-      ...root.querySelectorAll<HTMLElement>('button,[href],input,select,textarea,[tabindex]:not([tabindex="-1"])'),
-    ].filter(
+    const nodes = [...root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)].filter(
       (node) =>
         !(node as HTMLButtonElement).disabled &&
         !node.hidden &&
@@ -93,7 +91,7 @@ function ReportOverlay() {
   )
 
   const copy = async () => {
-    const text = buildMarkdown(state.data)
+    const text = buildMarkdown(state.data, lang)
     const ok = await copyText(text)
     if (!mounted.current) return
     setCopyState(ok ? 'copied' : 'failed')

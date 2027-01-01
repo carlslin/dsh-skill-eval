@@ -528,7 +528,7 @@ export function buildAdvice({
       })
     }
     for (const check of sp.failedChecks ?? []) {
-      if (check.id === 'body-compact' && check.fraction <= 0.5) {
+      if (check.id === 'body-compact' && check.fraction < 1) {
         out.push({
           id: 'body-too-long',
           severity: 'warning',
@@ -716,13 +716,16 @@ export function buildAdvice({
           'score ' + String(before.score) + ' → ' + String(after.score) + ' (Δ ' + String(delta) + '), ' + scope,
         fix: 'Keep it and continue in the same direction; target the dimensions that are still unresolved instead of re-editing this one.',
       })
-    } else if (before.loads < minSamples || after.loads < minSamples) {
+    } else if (editImpact.direction === 'insufficient' || before.loads < minSamples || after.loads < minSamples) {
       out.push({
         id: 'edit-unmeasured',
         severity: 'info',
         dimension: 'confidence',
         title: 'The latest edit has not been measured yet',
-        evidence: 'not enough windows on one side of the edit: ' + scope,
+        evidence:
+          (before.loads < minSamples || after.loads < minSamples
+            ? 'not enough windows on one side of the edit: '
+            : 'the before/after intervals overlap, so the edit is not yet distinguishable from noise: ') + scope,
         fix: 'Run this skill a few more times (at least minSamples) so the before/after comparison has statistical meaning before keeping or reverting the edit.',
       })
     }
@@ -817,7 +820,7 @@ export function buildMcpAdvice(
         fix: 'Check the server process (auth token, startup command, version) and whether the tool schema still matches; a dead server silently burns the whole run.',
       })
     }
-    if (row.p95Ms !== null && row.p95Ms !== undefined && row.p95Ms > p95LimitMs) {
+    if (calls >= 2 && row.p95Ms !== null && row.p95Ms !== undefined && row.p95Ms > p95LimitMs) {
       out.push({
         id: 'mcp-server-slow',
         severity: 'warning',

@@ -319,8 +319,18 @@ export function apply(ctx: Host, config: PluginConfig): void {
     DIAGNOSTICS.settingsErrors = normalized.errors
     return normalized
   }
+  // The desktop host does not export DSH_PROFILE to its own process (only to
+  // tool shells), so the launcher-owned profile context is the authoritative
+  // profile identity here. Without it every profile shares skill-eval/default.
+  const profileContext =
+    typeof ctx.get === 'function'
+      ? (ctx.get('profileContext') as { name?: unknown; home?: unknown } | undefined)
+      : ((ctx as Host).profileContext as { name?: unknown; home?: unknown } | undefined)
   try {
-    settingsDir = resolveDataDir(cfg)
+    settingsDir = resolveDataDir(cfg, profileContext ?? null)
+    // Materialize the resolved path so the analyzer/store created below uses
+    // the same profile directory, not the host-env fallback.
+    cfg.dataDir = settingsDir
     const { values, errors } = refreshSettingsDiagnostics()
     applySettings(cfg, values)
     DIAGNOSTICS.settingsFile = settingsDir ? path.join(settingsDir, SETTINGS_FILE) : null
@@ -336,6 +346,43 @@ export function apply(ctx: Host, config: PluginConfig): void {
 
   if (cfg.pruneMinLoads === undefined) cfg.pruneMinLoads = 12
   const analyzer = createAnalyzer(ctx, cfg)
+  // The HTTP board, snapshots and Inspect reads have no calling Agent of
+  // their own. Remember the latest root Agent's scope so their catalog and
+  // static scoring use the same layered view the model actually saw.
+  let lastAgent: Host | undefined
+  const rememberAgent = (agent: Host | undefined | null) => {
+    if (!agent) return
+    const origin = agent?.session?.header?.origin
+    if (origin === 'subagent') return
+    lastAgent = agent
+  }
+  ctx.effect(() => {
+    const offs: Array<() => void> = []
+    const listen = (name: string, fn: (payload: Host) => void) => {
+      try {
+        const off = ctx.on(name, fn)
+        if (typeof off === 'function') offs.push(off)
+      } catch {
+        // best effort
+      }
+    }
+    listen('agent/pre-step', (payload) => rememberAgent(payload?.agent))
+    listen('agent/turn-stopping', (payload) => rememberAgent(payload?.agent))
+    return () => {
+      for (const off of offs) safe(off)()
+    }
+  }, 'skill-eval: agent scope')
+  const scopedAnalyzer: typeof analyzer = {
+    ...analyzer,
+    build(options = {}) {
+      const scope = options.scope ?? lastAgent
+      return analyzer.build(scope === undefined ? options : { ...options, scope })
+    },
+    buildOne(name, options = {}) {
+      const scope = options.scope ?? lastAgent
+      return analyzer.buildOne(name, scope === undefined ? options : { ...options, scope })
+    },
+  }
   ctx.effect(
     () => () => {
       try {
@@ -374,7 +421,7 @@ export function apply(ctx: Host, config: PluginConfig): void {
   // only controls latest.md/json, turnReports controls the per-turn boards, and
   // a settings save must not need a restart (the UI promises immediate apply).
   const snapshots = createSnapshots({
-    analyzer,
+    analyzer: scopedAnalyzer,
     dir: cfg.reportDir ? String(cfg.reportDir) : path.join(analyzer.store.dir, 'reports'),
     log: (message) => log(ctx, 'warn', message),
     enabled: () => cfg.reportOnTurnEnd !== false,
@@ -425,9 +472,13 @@ export function apply(ctx: Host, config: PluginConfig): void {
             'Report recorded skill execution telemetry with a 0-100 score, an A-F grade and evidence-cited fixes. Use it when the user asks how a skill performed, why it is unreliable, or how to improve a skill. Every fix is backed by a recorded signal (failed loads, post-load tool errors, user corrections, ignored loads, sibling collisions, load latency) or a static authoring check. For routine checks prefer the board/result strip; calling this tool inside a skill window adds its output to that skill token cost.',
           parameters: REPORT_PARAMETERS,
           output: REPORT_OUTPUT,
-          async execute(args: { view?: string; skill?: unknown; format?: string; all?: boolean } | null | undefined) {
+          async execute(
+            args: { view?: string; skill?: unknown; format?: string; all?: boolean } | null | undefined,
+            exec?: Host,
+          ) {
             try {
-              return await runReport(analyzer, args ?? {}, cfg, reportDeps())
+              rememberAgent(exec?.agent)
+              return await runReport(analyzer, args ?? {}, cfg, reportDeps(), exec?.agent)
             } catch (error) {
               return `skill_eval_report failed: ${error instanceof Error ? error.message : String(error)}`
             }
@@ -542,7 +593,7 @@ export function apply(ctx: Host, config: PluginConfig): void {
       } catch {
         // ignore malformed query strings
       }
-      const report = await analyzer.build(sinceMs !== undefined ? { sinceMs } : {})
+      const report = await scopedAnalyzer.build(sinceMs !== undefined ? { sinceMs } : {})
       res.writeHead(200, {
         'content-type': 'application/json; charset=utf-8',
         'cache-control': 'no-store',
@@ -575,7 +626,7 @@ export function apply(ctx: Host, config: PluginConfig): void {
         } catch {
           // ignore malformed query strings
         }
-        const report = await analyzer.build(sinceMs !== undefined ? { sinceMs } : {})
+        const report = await scopedAnalyzer.build(sinceMs !== undefined ? { sinceMs } : {})
         const lang = resolveLang(req.headers?.['accept-language'], requestLang(req))
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
         res.end(renderHtml(report, { base: pageBase, lang }))
@@ -593,6 +644,10 @@ export function apply(ctx: Host, config: PluginConfig): void {
         res.end(html)
       }
       try {
+        if (req.method !== 'POST' && !trustedRead(req)) {
+          send(403, 'cross-site settings read rejected')
+          return
+        }
         if (req.method === 'POST') {
           if (!trustedWrite(req)) {
             send(403, 'cross-site settings write rejected')
@@ -642,6 +697,10 @@ export function apply(ctx: Host, config: PluginConfig): void {
         res.end(JSON.stringify(payload, null, 2))
       }
       try {
+        if (req.method !== 'POST' && !trustedRead(req)) {
+          send(403, { saved: false, errors: [{ key: 'origin', message: 'cross-site settings read rejected' }] })
+          return
+        }
         if (req.method === 'POST') {
           if (!trustedWrite(req, { requireHeader: true })) {
             send(403, { saved: false, errors: [{ key: 'origin', message: 'cross-site settings write rejected' }] })
@@ -819,7 +878,7 @@ export function apply(ctx: Host, config: PluginConfig): void {
                 } catch {
                   // ignore malformed query strings
                 }
-                const report = await analyzer.build(sinceMs !== undefined ? { sinceMs } : {})
+                const report = await scopedAnalyzer.build(sinceMs !== undefined ? { sinceMs } : {})
                 const lang = resolveLang(req.headers?.['accept-language'], url.searchParams.get('lang'))
                 res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
                 res.end(renderHtml(report, { base, lang }))
@@ -850,7 +909,7 @@ export function apply(ctx: Host, config: PluginConfig): void {
     ctx.inject(['cordisInspect'], (c: Host) => {
       c.effect(() => {
         try {
-          const dispose = c.cordisInspect.register(createInspectProvider(analyzer))
+          const dispose = c.cordisInspect.register(createInspectProvider(scopedAnalyzer))
           DIAGNOSTICS.inspectProvider = true
           log(ctx, 'info', 'inspect provider "skill-eval" registered')
           return dispose

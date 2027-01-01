@@ -351,3 +351,136 @@ test('the settings API is checked for fields and effective values', () => {
   assert.equal(bad.ok, false)
   assert.match(bad.detail, /fields/)
 })
+
+test('CI checks skip when intervals are disabled or samples cannot produce an interval', () => {
+  const oneLoad = {
+    ...MODERN,
+    skills: [
+      {
+        skill: 'a',
+        score: { total: 80, ci: null, provisional: true },
+        stats: { loads: 1, tokensPerLoad: 100 },
+      },
+    ],
+  }
+  const one = checkReportPayload(oneLoad)
+  assert.equal(byId(one, 'score-ci').ok, true)
+  assert.equal(byId(one, 'score-ci').skipped, true)
+
+  const disabled = {
+    ...MODERN,
+    scoring: { ...MODERN.scoring, resamples: 0 },
+    skills: [{ skill: 'a', score: { total: 80, ci: null }, stats: { loads: 3, tokensPerLoad: 100 } }],
+    validity: { cannotSay: ['1 skill(s) have no interval (intervals disabled: ciResamples = 0)'] },
+  }
+  const off = checkReportPayload(disabled)
+  assert.equal(byId(off, 'score-ci').ok, true)
+  assert.equal(byId(off, 'score-ci').skipped, true)
+
+  const legacy = {
+    ...MODERN,
+    skills: [{ skill: 'a', score: { total: 80, ci: null }, stats: { loads: 5, tokensPerLoad: 100 } }],
+  }
+  const old = checkReportPayload(legacy)
+  assert.equal(byId(old, 'score-ci').ok, false)
+
+  const inProcess = checkInProcessReport(
+    {
+      ...oneLoad,
+      runs: [{ score: { total: 80, ci: null, provisional: true }, loads: 1 }],
+    },
+    { version: '1.30.0' },
+  )
+  assert.equal(byId(inProcess.results, 'score-ci').skipped, true)
+  assert.equal(byId(inProcess.results, 'run-ci').ok, true)
+  assert.equal(byId(inProcess.results, 'run-ci').skipped, true)
+})
+
+test('snapshot checks skip when snapshots are intentionally disabled', () => {
+  const results = checkFileState({
+    eventsPath: '/tmp/e.jsonl',
+    snapshotMarkdownPath: '/tmp/a.md',
+    snapshotJsonPath: '/tmp/a.json',
+    events: [{ t: 'skill' }],
+    snapshotText: null,
+    snapshotJsonText: null,
+    snapshotsEnabled: false,
+  })
+  const failed = results.filter((item) => !item.ok)
+  assert.deepEqual(failed, [])
+  assert.equal(byId(results, 'snapshot-markdown').skipped, true)
+  assert.equal(byId(results, 'snapshot-json').skipped, true)
+})
+
+test('runAcceptance skips snapshots when the settings API disables them', async () => {
+  const payload = {
+    ...MODERN,
+    skills: [
+      {
+        skill: 'a',
+        score: { total: 80, ci: { low: 70, high: 90, resamples: 200 } },
+        stats: { tokensPerLoad: 100 },
+      },
+    ],
+  }
+  const report = await runAcceptance({
+    baseUrl: 'http://x',
+    fetchReport: async () => payload,
+    fetchVersioned: async () => payload,
+    fetchSettingsApi: async () => ({
+      fields: [{ key: 'weights.static' }, { key: 'reportOnTurnEnd' }],
+      values: { 'weights.static': 0.3, reportOnTurnEnd: false },
+    }),
+    readFiles: async () => ({
+      eventsPath: '/tmp/e.jsonl',
+      snapshotMarkdownPath: '/tmp/a.md',
+      snapshotJsonPath: '/tmp/a.json',
+      events: [{ t: 'skill' }],
+      snapshotText: null,
+      snapshotJsonText: null,
+    }),
+  })
+  assert.equal(report.ok, true, JSON.stringify(report.results.filter((item) => !item.ok)))
+  assert.equal(byId(report.results, 'snapshot-markdown').skipped, true)
+  assert.equal(byId(report.results, 'snapshot-json').skipped, true)
+})
+
+test('an unreachable host keeps its recovery hint when file checks also fail', async () => {
+  const error: Error & { unreachable?: boolean } = new Error('fetch failed')
+  error.unreachable = true
+  const report = await runAcceptance({
+    baseUrl: 'http://x',
+    fetchReport: async () => {
+      throw error
+    },
+    readFiles: async () => {
+      throw new Error('no skill-eval data directory found (has any skill been loaded yet?)')
+    },
+  })
+  assert.match(report.summary, /UNREACHABLE/)
+  assert.match(report.summary, /DSH_WEB_URL/)
+})
+
+test('pickBaseUrl ignores idle or stale relay-bridge records', () => {
+  const now = Date.now()
+  assert.deepEqual(
+    pickBaseUrl(null, null, { state: 'idle', upstream: 'http://127.0.0.1:1111', at: new Date(now).toISOString() }),
+    { baseUrl: null, source: 'none' },
+  )
+  assert.deepEqual(
+    pickBaseUrl(null, null, {
+      state: 'connected',
+      upstream: 'http://127.0.0.1:2222',
+      at: new Date(now - 48 * 3600_000).toISOString(),
+    }),
+    { baseUrl: null, source: 'none' },
+  )
+  assert.deepEqual(
+    pickBaseUrl(null, null, {
+      state: 'connected',
+      upstream: 'http://127.0.0.1:3333',
+      at: new Date(now).toISOString(),
+    }),
+    { baseUrl: 'http://127.0.0.1:3333', source: 'relay-bridge' },
+  )
+})

@@ -81,6 +81,10 @@ export function createOriginGate(): OriginGate {
     trustedRead(req: Host): boolean {
       const site = String(req.headers?.['sec-fetch-site'] ?? '').toLowerCase()
       if (site === 'cross-site') return false
+      // A browser request always carries Host; reject a rebound attacker domain
+      // there just like trustedWrite does. Header-less helper calls stay allowed.
+      const host = req.headers?.['host']
+      if (host !== undefined && host !== null && !allowedWriteHosts().has(hostnameOf(host))) return false
       return true
     },
   }
@@ -166,6 +170,12 @@ export function effectiveWeightError(
     (total, dimension) => total + (Number(weights[dimension]) || 0),
     0,
   )
+  // normalizeSettings already reports weights.total when all four explicit
+  // weights are present and zero; avoid returning a second identical error.
+  const explicit = ['static', 'reliability', 'effectiveness', 'efficiency'].filter((dimension) =>
+    Object.prototype.hasOwnProperty.call(values ?? {}, `weights.${dimension}`),
+  )
+  if (sum <= 0 && explicit.length === 4) return null
   return sum > 0 ? null : { key: 'weights.total', message: 'weights sum must be positive' }
 }
 
@@ -185,21 +195,37 @@ export interface SettingsFieldView {
   [extra: string]: unknown
 }
 
+export interface SettingsPages {
+  board: string
+  config: string
+}
+
 /** Payload for the native config page: fields with live values + version. */
 export function buildSettingsPayload<T extends { key: string; label?: string }>(
   fields: readonly T[],
   fieldZh: Record<string, string>,
   cfg: Json,
   version: string | null,
-): { fields: (T & SettingsFieldView)[]; values: Record<string, unknown>; version: string | null } {
+): {
+  fields: (T & SettingsFieldView)[]
+  values: Record<string, unknown>
+  version: string | null
+  pages: SettingsPages
+} {
   const withValues: (T & SettingsFieldView)[] = fields.map((field) => ({
     ...field,
     labelZh: fieldZh[field.key] ?? field.label,
     value: settingsValue(cfg, field.key),
   }))
+  const dashboardPath = cfg && typeof cfg === 'object' ? (cfg as Record<string, unknown>).dashboardPath : undefined
+  const base = normalizeBasePath(dashboardPath, '/skill-eval')
+  const pages: SettingsPages = version
+    ? { board: `${base}/board/${version}`, config: `${base}/board/${version}/config` }
+    : { board: base, config: `${base}/config` }
   return {
     fields: withValues,
     values: Object.fromEntries(withValues.map((field) => [field.key, settingsValue(cfg, field.key)])),
     version,
+    pages,
   }
 }

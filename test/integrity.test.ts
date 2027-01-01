@@ -91,3 +91,32 @@ test('a broken reference lowers the static score and raises a critical rule', as
     false,
   )
 })
+
+test('missing references stay bounded while every missing path is scored', async () => {
+  const content = Array.from({ length: 25 }, (_, index) => `references/missing-${index}.md`).join(' ')
+  const broken = await checkReferences({ baseDir: '/skills/x', content, stat: fakeStat([]) })
+  assert.ok(broken)
+  assert.equal(broken.checked, 25)
+  assert.equal(broken.missing.length, 20)
+  assert.equal(broken.missingCount, 25)
+  assert.equal(broken.ok, false)
+
+  const { staticProfile } = await import('../src/lib/score.ts')
+  const summary = {
+    name: 'bounded-refs',
+    description: 'Use when the user needs to verify reference integrity with many missing files in one skill.',
+  }
+  const profile = staticProfile(summary, { content: `# X\n\n## A\n\n${content}\n` }, { integrity: broken })
+  assert.ok(profile)
+  const check = profile.checks.find((item) => item.id === 'reference-integrity')
+  assert.ok(check)
+  assert.equal(check.fraction, 0)
+  assert.equal(check.points, 0)
+})
+
+test('script-like paths inside URLs are not reported as missing local references', async () => {
+  const content = 'See https://example.com/docs/scripts/setup.sh for the upstream script.'
+  assert.deepEqual(referencedPaths(content), [])
+  const result = await checkReferences({ baseDir: '/skills/x', content, stat: fakeStat([]) })
+  assert.deepEqual(result, { checked: 0, missing: [], ok: true })
+})

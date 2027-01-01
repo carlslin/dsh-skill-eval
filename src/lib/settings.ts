@@ -312,14 +312,24 @@ const SET = (target: ConfigTarget, keyPath: string, value: unknown) => {
 const INTEGER_KEYS = new Set([
   'minSamples',
   'windowToolCalls',
+  'windowTtlMs',
   'maxAdvice',
   'ciResamples',
+  'tokenBudgetPerLoad',
+  'thresholds.excellent',
+  'thresholds.good',
+  'thresholds.pass',
   'pruneMinLoads',
+  'pruneMaxScore',
   'editBudgetMax',
   'editBudgetMin',
   'editBudgetHorizon',
   'noveltyWindow',
   'turnReportsKeep',
+  'mcpP95Ms',
+  'mcpToolP95Ms',
+  'mcpErrorRatePercent',
+  'mcpToolErrorRatePercent',
 ])
 
 export function normalizeSettings(input: Record<string, unknown> | null | undefined): {
@@ -355,7 +365,29 @@ export function normalizeSettings(input: Record<string, unknown> | null | undefi
   )
   if (weights.length === 4) {
     const sum = weights.reduce((total, name) => total + (values[`weights.${name}`] as number), 0)
-    if (sum <= 0) errors.push({ key: 'weights.total', message: 'weights sum must be positive' })
+    if (sum <= 0) {
+      errors.push({ key: 'weights.total', message: 'weights sum must be positive' })
+      // An invalid all-zero weight set must not leak into the applied config.
+      for (const name of weights) delete values[`weights.${name}`]
+    }
+  }
+  // Grade bands must stay descending; otherwise the saved values would be
+  // silently reordered by resolveThresholds while the UI still shows the
+  // unsorted numbers. Report one error for the whole set and drop it.
+  const thresholdPairs: Array<[string, string]> = [
+    ['thresholds.excellent', 'thresholds.good'],
+    ['thresholds.good', 'thresholds.pass'],
+    ['thresholds.excellent', 'thresholds.pass'],
+  ]
+  let thresholdsOutOfOrder = false
+  for (const [higher, lower] of thresholdPairs) {
+    const a = values[higher]
+    const b = values[lower]
+    if (typeof a === 'number' && typeof b === 'number' && a < b) thresholdsOutOfOrder = true
+  }
+  if (thresholdsOutOfOrder) {
+    errors.push({ key: 'thresholds.order', message: 'thresholds must satisfy excellent >= good >= pass' })
+    for (const key of ['thresholds.excellent', 'thresholds.good', 'thresholds.pass']) delete values[key]
   }
   // Snapshot trio as one object: settings.json (or the settings API) may use
   // snapshots.latest/turns/keep, or a nested snapshots: {latest, turns, keep}

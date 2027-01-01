@@ -45,10 +45,50 @@ Do not call any other tool.
 /** Checks over the durable events.jsonl the plugin wrote. */
 export function verifyTelemetry(
   events: readonly StoredRecord[],
-  { skill = E2E_SKILL, marker, replyText = '' }: { skill?: string; marker?: string; replyText?: string } = {},
+  {
+    skill = E2E_SKILL,
+    marker,
+    replyText = '',
+    since,
+    turnExitCode,
+    timedOut,
+  }: {
+    skill?: string
+    marker?: string
+    replyText?: string
+    /** Only inspect records at or after this epoch-ms boundary (the current run). */
+    since?: number
+    /** Exit code of the turn under test; non-zero adds a failing row. */
+    turnExitCode?: number | null
+    timedOut?: boolean
+  } = {},
 ): CheckSet {
   const rows: CheckRow[] = []
-  const list = events ?? []
+  const rawList = events ?? []
+  // Without an explicit run boundary, ignore records older than the most recent
+  // load of this probe skill so a kept profile's previous failures cannot poison
+  // the current run (and an old success cannot satisfy this run's load check).
+  const sinceAt = typeof since === 'number' && Number.isFinite(since) ? since : null
+  let list = rawList
+  if (sinceAt !== null) {
+    list = rawList.filter((record) => {
+      const at = Number(record?.at)
+      return !Number.isFinite(at) || at >= sinceAt
+    })
+  } else {
+    let latestSkillAt: number | null = null
+    for (const record of rawList) {
+      if (!record || record.t !== 'skill' || record.skill !== skill) continue
+      const at = Number(record.at)
+      if (Number.isFinite(at) && (latestSkillAt === null || at > latestSkillAt)) latestSkillAt = at
+    }
+    if (latestSkillAt !== null) {
+      list = rawList.filter((record) => {
+        const at = Number(record?.at)
+        return !Number.isFinite(at) || at >= latestSkillAt
+      })
+    }
+  }
   const skillRecords = list.filter((record) => record && record.t === 'skill' && record.skill === skill)
   const loaded = skillRecords.find((record) => record.ok === true)
   rows.push({
@@ -165,6 +205,15 @@ export function verifyTelemetry(
       ' failed load(s)' +
       (firstError ? ': ' + String(firstError.error).slice(0, 120) : ''),
   })
+
+  if (turnExitCode !== undefined || timedOut !== undefined) {
+    const failedTurn = timedOut === true || (turnExitCode !== undefined && turnExitCode !== 0)
+    rows.push({
+      id: 'turn-exit',
+      status: failedTurn ? 'FAIL' : 'PASS',
+      detail: timedOut === true ? 'turn timed out' : 'turn exit code ' + String(turnExitCode),
+    })
+  }
 
   const counts = summarize(rows)
   return { rows, counts, pass: counts.FAIL === 0 }

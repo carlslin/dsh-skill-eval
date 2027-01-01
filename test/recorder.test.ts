@@ -51,6 +51,10 @@ function toolResult(
   )
 }
 
+function sessionEvent(ctx: ReturnType<typeof fakeCtx>, type: string, data: unknown, sessionId = 'session-1') {
+  ctx.emit('session/event', { id: sessionId }, { type, data })
+}
+
 // Static capture resolves the catalog asynchronously, so drain both the
 // microtask queue and the store's serialized write chain.
 async function settle(store: EventStore) {
@@ -105,6 +109,34 @@ test('resolveDataDir honours explicit config, env override and the home default'
     else process.env.DSH_SKILL_EVAL_DIR = prevDir
     if (prevHome === undefined) delete process.env.DSH_HOME
     else process.env.DSH_HOME = prevHome
+  }
+})
+
+test('resolveDataDir prefers an explicit profile context over host env', () => {
+  const prevDir = process.env.DSH_SKILL_EVAL_DIR
+  const prevHome = process.env.DSH_HOME
+  const prevProfile = process.env.DSH_PROFILE
+  try {
+    process.env.DSH_HOME = '/tmp/env-home'
+    process.env.DSH_PROFILE = 'env-profile'
+    delete process.env.DSH_SKILL_EVAL_DIR
+    assert.equal(resolveDataDir({}, { name: 'desktop', home: '/tmp/ctx-home' }), '/tmp/ctx-home/skill-eval/desktop')
+    assert.equal(
+      resolveDataDir({ dataDir: '/tmp/explicit' }, { name: 'desktop', home: '/tmp/ctx-home' }),
+      '/tmp/explicit',
+    )
+    // A partial context falls back to env only for the missing side.
+    assert.equal(resolveDataDir({}, { name: 'desktop' }), '/tmp/env-home/skill-eval/desktop')
+    assert.equal(resolveDataDir({}, { home: '/tmp/ctx-home' }), '/tmp/ctx-home/skill-eval/env-profile')
+    // No context preserves the existing env behavior.
+    assert.equal(resolveDataDir({}), '/tmp/env-home/skill-eval/env-profile')
+  } finally {
+    if (prevDir === undefined) delete process.env.DSH_SKILL_EVAL_DIR
+    else process.env.DSH_SKILL_EVAL_DIR = prevDir
+    if (prevHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = prevHome
+    if (prevProfile === undefined) delete process.env.DSH_PROFILE
+    else process.env.DSH_PROFILE = prevProfile
   }
 })
 
@@ -938,6 +970,230 @@ test('legacy static fingerprint without contentHash migrates without emitting a 
     )
   } finally {
     await recorder.dispose()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('feedback on a still-open window after turn end is persisted immediately', async () => {
+  const { dir, store } = await tempStore()
+  const ctx = fakeCtx()
+  const recorder = createRecorder(
+    ctx,
+    { windowToolCalls: 12, windowTtlMs: 60_000 },
+    {
+      store,
+      resolveSkill: async (skill: string) => ({
+        summary: { name: skill, description: 'Use when testing.' },
+        definition: { content: '# ' + skill },
+      }),
+    },
+  )
+  try {
+    toolResult(ctx, 'skill', { name: 'pdf' })
+    sessionEvent(ctx, 'assistant/message', { message: { id: 'msg-1' } })
+    ctx.emit('agent/turn-stopping', { agent, turn: 1 })
+    let records = await settle(store)
+    const before = records.length
+    sessionEvent(ctx, 'feedback/message-put', {
+      item: { messageId: 'msg-1', rating: 'positive', category: 'good' },
+    })
+    records = await settle(store)
+    assert.ok(records.length > before, 'rating must append an updated window record immediately')
+    let latest = records.filter((record) => record.t === 'window').at(-1) as Fake | undefined
+    assert.ok(latest)
+    assert.equal(latest.feedback?.positive, 1)
+    assert.equal(latest.feedback?.categories.good, 1)
+    assert.equal(latest.closeReason, 'turn-end', 'an update keeps the persisted close reason')
+
+    const afterPut = records.length
+    sessionEvent(ctx, 'feedback/message-delete', { messageId: 'msg-1' })
+    records = await settle(store)
+    assert.ok(records.length > afterPut, 'deletion must append an updated window record immediately')
+    latest = records.filter((record) => record.t === 'window').at(-1) as Fake | undefined
+    assert.ok(latest)
+    assert.equal(latest.feedback?.positive ?? 0, 0)
+  } finally {
+    await recorder.dispose()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('late feedback repair preserves earlier ratings and updates all parallel sibling windows', async () => {
+  const { dir, store } = await tempStore()
+  const resolveSkill = async (skill: string) => ({
+    summary: { name: skill, description: 'Use when testing sibling repair.' },
+    definition: { content: '# ' + skill },
+  })
+  const firstCtx = fakeCtx()
+  const first = createRecorder(firstCtx, { windowToolCalls: 12, windowTtlMs: 60_000 }, { store, resolveSkill })
+  try {
+    firstCtx.emit('agent/pre-step', { agent, step: 1, turn: 1, messages: [] }, () => 'next')
+    toolResult(firstCtx, 'skill', { name: 'pdf' })
+    toolResult(firstCtx, 'skill', { name: 'xlsx' })
+    sessionEvent(firstCtx, 'assistant/message', { message: { id: 'msg-1' } })
+    sessionEvent(firstCtx, 'feedback/message-put', {
+      item: { messageId: 'msg-1', rating: 'positive', category: 'good' },
+    })
+    sessionEvent(firstCtx, 'assistant/message', { message: { id: 'msg-2' } })
+    sessionEvent(firstCtx, 'feedback/message-put', {
+      item: { messageId: 'msg-2', rating: 'negative', category: 'bad' },
+    })
+    firstCtx.emit('agent/turn-stopping', { agent, turn: 1 })
+    firstCtx.emit('agent/inbox/claimed', {
+      agent,
+      message: { content: [{ type: 'text', text: 'next' }] },
+    })
+    await settle(store)
+    await first.dispose()
+
+    const secondCtx = fakeCtx()
+    const second = createRecorder(secondCtx, { windowToolCalls: 12, windowTtlMs: 60_000 }, { store })
+    try {
+      sessionEvent(secondCtx, 'feedback/message-put', {
+        item: { messageId: 'msg-2', rating: 'positive', category: 'good' },
+      })
+      await new Promise((resolve) => setTimeout(resolve, 80))
+      const records = await settle(store)
+      const latestByWindow = new Map<string, Fake>()
+      for (const record of records) {
+        if (record.t === 'window' && typeof record.windowId === 'string') {
+          latestByWindow.set(record.windowId, record)
+        }
+      }
+      const windows = [...latestByWindow.values()]
+      assert.equal(windows.length, 2, 'both sibling windows are present')
+      for (const window of windows) {
+        assert.equal(window.feedback?.positive, 2, 'msg-1 rating was preserved and msg-2 updated')
+        assert.equal(window.feedback?.negative, 0, 'the old negative rating was replaced')
+        assert.equal(window.feedback?.categories.good, 2)
+        assert.equal(window.feedback?.categories.bad, undefined)
+      }
+    } finally {
+      await second.dispose()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('feedback repair keeps redacted notes redacted', async () => {
+  const { dir, store } = await tempStore()
+  const resolveSkill = async (skill: string) => ({
+    summary: { name: skill, description: 'Use when testing redaction.' },
+    definition: { content: '# ' + skill },
+  })
+  const firstCtx = fakeCtx()
+  const first = createRecorder(
+    firstCtx,
+    { windowToolCalls: 12, windowTtlMs: 60_000, redactCorrections: true },
+    { store, resolveSkill },
+  )
+  try {
+    toolResult(firstCtx, 'skill', { name: 'pdf' })
+    sessionEvent(firstCtx, 'assistant/message', { message: { id: 'msg-1' } })
+    sessionEvent(firstCtx, 'feedback/message-put', {
+      item: { messageId: 'msg-1', rating: 'negative', note: 'very secret text' },
+    })
+    firstCtx.emit('agent/turn-stopping', { agent, turn: 1 })
+    firstCtx.emit('agent/inbox/claimed', {
+      agent,
+      message: { content: [{ type: 'text', text: 'next' }] },
+    })
+    await settle(store)
+    await first.dispose()
+
+    const secondCtx = fakeCtx()
+    const second = createRecorder(
+      secondCtx,
+      { windowToolCalls: 12, windowTtlMs: 60_000, redactCorrections: true },
+      { store },
+    )
+    try {
+      sessionEvent(secondCtx, 'feedback/message-put', {
+        item: { messageId: 'msg-1', rating: 'negative', note: 'another secret text' },
+      })
+      await new Promise((resolve) => setTimeout(resolve, 80))
+      const records = await settle(store)
+      const raw = JSON.stringify(records.filter((record) => record.t === 'window'))
+      assert.doesNotMatch(raw, /very secret text/)
+      assert.doesNotMatch(raw, /another secret text/)
+      const latest = records.filter((record) => record.t === 'window').at(-1) as Fake | undefined
+      assert.ok(latest)
+      assert.match(String(latest.feedback?.notes?.[0] ?? ''), /redacted/)
+    } finally {
+      await second.dispose()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('out-of-order async static resolves do not regress the fingerprint or duplicate edits', async () => {
+  const realNow = Date.now
+  let clock = 1_000_000
+  Date.now = () => clock
+  const { dir, store } = await tempStore()
+  try {
+    const seedCtx = fakeCtx()
+    const seed = createRecorder(
+      seedCtx,
+      { windowToolCalls: 12 },
+      {
+        store,
+        resolveSkill: async (skill: string) => ({
+          summary: { name: skill, description: 'Use when racing.' },
+          definition: { content: 'v0' },
+        }),
+      },
+    )
+    toolResult(seedCtx, 'skill', { name: 'race' })
+    await settle(store)
+    await seed.dispose()
+
+    const ctx = fakeCtx()
+    let calls = 0
+    const gate: { release?: () => void } = {}
+    const resolveSkill = (skill: string) => {
+      calls += 1
+      const result = {
+        summary: { name: skill, description: 'Use when racing.' },
+        definition: { content: calls === 1 ? 'v1' : 'v2' },
+      }
+      if (calls === 1) {
+        return new Promise<typeof result>((resolve) => {
+          gate.release = () => resolve(result)
+        })
+      }
+      return Promise.resolve(result)
+    }
+    const recorder = createRecorder(ctx, { windowToolCalls: 12 }, { store, resolveSkill })
+    try {
+      clock = 2_000_000
+      toolResult(ctx, 'skill', { name: 'race' })
+      clock = 2_001_000
+      toolResult(ctx, 'skill', { name: 'race' })
+      await settle(store)
+      gate.release?.()
+      await settle(store)
+      let edits = (await store.readAll()).filter((record) => record.t === 'edit' && record.skill === 'race')
+      assert.deepEqual(
+        edits.map((record) => record.at),
+        [2_001_000],
+        'the stale older resolve must not emit or regress the edit ledger',
+      )
+      clock = 2_700_000
+      toolResult(ctx, 'skill', { name: 'race' })
+      edits = (await settle(store)).filter((record) => record.t === 'edit' && record.skill === 'race')
+      assert.deepEqual(
+        edits.map((record) => record.at),
+        [2_001_000],
+        'loading the same v2 again must not emit a duplicate edit',
+      )
+    } finally {
+      await recorder.dispose()
+    }
+  } finally {
+    Date.now = realNow
     await rm(dir, { recursive: true, force: true })
   }
 })

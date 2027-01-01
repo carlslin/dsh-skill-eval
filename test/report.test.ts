@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { EventStore } from '../src/lib/store.ts'
@@ -1534,4 +1534,446 @@ test('P2-04: renderCatalogMarkdown escapes markdown image/link syntax in source'
     },
   })
   assert.doesNotMatch(md, /!\[x\]\(/)
+})
+
+test('scoped analyzer builds keep catalog, static, and caches isolated per scope', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'skill-eval-scope-'))
+  try {
+    const store = new EventStore(dir)
+    const now = Date.now()
+    await store.append({
+      t: 'skill',
+      at: now,
+      sessionId: 's',
+      callId: 'c1',
+      windowId: 's:c1',
+      skill: 'shared',
+      ok: true,
+    })
+    await store.append({
+      t: 'window',
+      at: now,
+      sessionId: 's',
+      skill: 'shared',
+      windowId: 's:c1',
+      toolCalls: 2,
+      errors: 0,
+    })
+    await store.queue
+    const scopeA = { id: 'agent-a' }
+    const scopeB = { id: 'agent-b' }
+    const globalSkills = [
+      { name: 'shared', description: 'Use when global.', source: 'user-dsh', path: '/global/shared/SKILL.md' },
+    ]
+    const skillsFor = (scope: unknown) =>
+      scope === scopeA
+        ? [
+            { name: 'shared', description: 'Use when agent A.', source: 'agent', path: '/a/shared/SKILL.md' },
+            { name: 'agent-only', description: 'Use when agent only.', source: 'agent', path: '/a/only/SKILL.md' },
+          ]
+        : scope === scopeB
+          ? [
+              { name: 'shared', description: 'Use when agent B.', source: 'agent', path: '/b/shared/SKILL.md' },
+              { name: 'b-only', description: 'Use when agent B only.', source: 'agent', path: '/b/only/SKILL.md' },
+            ]
+          : globalSkills
+    const calls: Array<{ method: string; options?: Record<string, unknown> }> = []
+    const ctx = {
+      on: () => () => {},
+      skills: {
+        async snapshot(options: Record<string, unknown> = {}) {
+          calls.push({ method: 'snapshot', options })
+          return { skills: skillsFor(options.scope), complete: true }
+        },
+        async list(options: Record<string, unknown> = {}) {
+          calls.push({ method: 'list', options })
+          return skillsFor(options.scope)
+        },
+        async get(name: string, options: Record<string, unknown> = {}) {
+          calls.push({ method: 'get', options })
+          const tag = options.scope === scopeA ? 'A' : options.scope === scopeB ? 'B' : 'G'
+          return { content: `# ${name}\n\n${tag} body`, path: `/skills/${name}/SKILL.md` }
+        },
+      },
+    }
+    const analyzer = createAnalyzer(ctx, { dataDir: dir })
+    const scoped = await analyzer.build({ scope: scopeA })
+    assert.equal(scoped.catalog.totalSkills, 2)
+    assert.equal(scoped.catalog.activeSkills, 1)
+    assert.deepEqual(
+      scoped.catalog.unused.map((item) => item.skill),
+      ['agent-only'],
+    )
+    assert.equal(scoped.skills[0].staticQuality?.catalogDescription, 'Use when agent A.')
+    assert.equal(scoped.skills[0].staticQuality?.source, 'agent')
+    assert.ok(calls.length > 0)
+    assert.ok(
+      calls.every((call) => call.options?.scope === scopeA),
+      'scoped build must pass scope to snapshot/list/get',
+    )
+
+    const global = await analyzer.build()
+    assert.equal(global.catalog.totalSkills, 1)
+    assert.equal(global.skills[0].staticQuality?.catalogDescription, 'Use when global.')
+    assert.equal(global.skills[0].staticQuality?.source, 'user-dsh')
+
+    const scopedAgain = await analyzer.build({ scope: scopeA })
+    assert.equal(scopedAgain.skills[0].staticQuality?.catalogDescription, 'Use when agent A.')
+    const scopedB = await analyzer.build({ scope: scopeB })
+    assert.equal(scopedB.skills[0].staticQuality?.catalogDescription, 'Use when agent B.')
+    assert.deepEqual(
+      scopedB.catalog.unused.map((item) => item.skill),
+      ['b-only'],
+    )
+
+    const one = await analyzer.buildOne('shared', { scope: scopeA })
+    assert.equal(one?.staticQuality?.catalogDescription, 'Use when agent A.')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('catalog audit active/unused classification ignores sinceMs sample filtering', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'skill-eval-range-catalog-'))
+  try {
+    const store = new EventStore(dir)
+    const now = Date.now()
+    const oldAt = now - 20 * 86_400_000
+    await store.append({
+      t: 'skill',
+      at: oldAt,
+      sessionId: 's',
+      callId: 'c1',
+      windowId: 's:c1',
+      skill: 'used-before',
+      ok: true,
+    })
+    await store.append({
+      t: 'window',
+      at: oldAt,
+      sessionId: 's',
+      skill: 'used-before',
+      windowId: 's:c1',
+      toolCalls: 1,
+      errors: 0,
+    })
+    await store.queue
+    const catalogSkills = [
+      { name: 'used-before', description: 'Use when using something.', source: 'user-dsh' },
+      { name: 'never-used', description: 'Use when never using something.', source: 'user-dsh' },
+    ]
+    const ctx = {
+      on: () => () => {},
+      skills: {
+        async snapshot() {
+          return { skills: catalogSkills, complete: true }
+        },
+        async get(name: string) {
+          return { content: `# ${name}\n\nBody.`, path: `/skills/${name}/SKILL.md` }
+        },
+      },
+    }
+    const analyzer = createAnalyzer(ctx, { dataDir: dir })
+    const all = await analyzer.build()
+    const recent = await analyzer.build({ sinceMs: now - 7 * 86_400_000 })
+    assert.equal(all.catalog.activeSkills, 1)
+    assert.equal(all.catalog.unusedSkills, 1)
+    assert.deepEqual(
+      all.catalog.unused.map((item) => item.skill),
+      ['never-used'],
+    )
+    assert.equal(recent.skills.length, 0, 'runtime entries still honor sinceMs')
+    assert.equal(recent.catalog.totalSkills, 2)
+    assert.equal(recent.catalog.activeSkills, 1, 'all-time telemetry keeps a skill active')
+    assert.equal(recent.catalog.unusedSkills, 1)
+    assert.deepEqual(
+      recent.catalog.unused.map((item) => item.skill),
+      ['never-used'],
+    )
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('rejected review edits do not create skill version boundaries', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'skill-eval-reject-version-'))
+  try {
+    const store = new EventStore(dir)
+    const t0 = 1_700_000_000_000
+    await store.append({
+      t: 'static',
+      at: t0,
+      skill: 'reject-s',
+      static: {
+        name: 'reject-s',
+        description: 'Use when testing rejected edits.',
+        contentHash: 'h1111111',
+        bodyLines: 10,
+        sectionCount: 2,
+        resolved: true,
+        checks: [],
+        score: 90,
+        failedChecks: [],
+      },
+    })
+    for (let i = 0; i < 3; i += 1) {
+      await store.append({
+        t: 'skill',
+        at: t0 + 100 + i,
+        sessionId: 'a',
+        skill: 'reject-s',
+        callId: `a${i}`,
+        ok: true,
+        windowId: `a:${i}`,
+      })
+      await store.append({
+        t: 'window',
+        at: t0 + 100 + i,
+        sessionId: 'a',
+        skill: 'reject-s',
+        windowId: `a:${i}`,
+        toolCalls: 2,
+        errors: 0,
+      })
+    }
+    const t1 = t0 + 20_000
+    await store.append({
+      t: 'edit',
+      at: t1,
+      skill: 'reject-s',
+      verdict: 'reject',
+      dimension: 'static',
+      diffHash: 'deadbeef',
+      hypothesis: 'rejected proposal',
+    })
+    for (let i = 0; i < 3; i += 1) {
+      await store.append({
+        t: 'skill',
+        at: t1 + 100 + i,
+        sessionId: 'b',
+        skill: 'reject-s',
+        callId: `b${i}`,
+        ok: true,
+        windowId: `b:${i}`,
+      })
+      await store.append({
+        t: 'window',
+        at: t1 + 100 + i,
+        sessionId: 'b',
+        skill: 'reject-s',
+        windowId: `b:${i}`,
+        toolCalls: 2,
+        errors: 0,
+      })
+    }
+    await store.queue
+    const report = await createAnalyzer(fakeCtx(), { dataDir: dir, minSamples: 3 }).build()
+    const versions = report.skills[0].versions
+    assert.equal(versions.length, 1, 'rejected edit must not split versions')
+    assert.equal(versions[0].hash, 'h1111111')
+    assert.equal(versions[0].loads, 6)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('accepted review edits still create a version boundary', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'skill-eval-accept-version-'))
+  try {
+    const store = new EventStore(dir)
+    const t0 = 1_700_000_000_000
+    await store.append({
+      t: 'static',
+      at: t0,
+      skill: 'accept-s',
+      static: {
+        name: 'accept-s',
+        description: 'Use when testing accepted edits.',
+        contentHash: 'h2222222',
+        bodyLines: 10,
+        sectionCount: 2,
+        resolved: true,
+        checks: [],
+        score: 90,
+        failedChecks: [],
+      },
+    })
+    for (let i = 0; i < 3; i += 1) {
+      await store.append({
+        t: 'skill',
+        at: t0 + 100 + i,
+        sessionId: 'a',
+        skill: 'accept-s',
+        callId: `a${i}`,
+        ok: true,
+        windowId: `a:${i}`,
+      })
+      await store.append({
+        t: 'window',
+        at: t0 + 100 + i,
+        sessionId: 'a',
+        skill: 'accept-s',
+        windowId: `a:${i}`,
+        toolCalls: 2,
+        errors: 0,
+      })
+    }
+    const t1 = t0 + 20_000
+    await store.append({
+      t: 'edit',
+      at: t1,
+      skill: 'accept-s',
+      verdict: 'accept',
+      dimension: 'static',
+      diffHash: 'cafebabe',
+      hypothesis: 'accepted proposal',
+    })
+    for (let i = 0; i < 3; i += 1) {
+      await store.append({
+        t: 'skill',
+        at: t1 + 100 + i,
+        sessionId: 'b',
+        skill: 'accept-s',
+        callId: `b${i}`,
+        ok: true,
+        windowId: `b:${i}`,
+      })
+      await store.append({
+        t: 'window',
+        at: t1 + 100 + i,
+        sessionId: 'b',
+        skill: 'accept-s',
+        windowId: `b:${i}`,
+        toolCalls: 2,
+        errors: 0,
+      })
+    }
+    await store.queue
+    const report = await createAnalyzer(fakeCtx(), { dataDir: dir, minSamples: 3 }).build()
+    const versions = report.skills[0].versions
+    assert.equal(versions.length, 2)
+    assert.deepEqual(
+      versions.map((item) => item.hash),
+      ['h2222222', 'cafebabe'],
+    )
+    assert.deepEqual(
+      versions.map((item) => item.loads),
+      [3, 3],
+    )
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('A->B->A version windows bind each load to its own hash boundary', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'skill-eval-aba-version-'))
+  try {
+    const store = new EventStore(dir)
+    const t0 = 1_700_000_000_000
+    const addVersion = async (at: number, hash: string, session: string, errors: number) => {
+      await store.append({
+        t: 'static',
+        at,
+        windowId: `${session}:c`,
+        skill: 'aba-s',
+        static: {
+          name: 'aba-s',
+          description: 'Use when testing revert versions.',
+          contentHash: hash,
+          bodyLines: 10,
+          sectionCount: 2,
+          resolved: true,
+          checks: [],
+          score: 90,
+          failedChecks: [],
+        },
+      })
+      await store.append({
+        t: 'skill',
+        at,
+        sessionId: session,
+        skill: 'aba-s',
+        callId: 'c',
+        ok: true,
+        windowId: `${session}:c`,
+      })
+      await store.append({
+        t: 'window',
+        at,
+        sessionId: session,
+        skill: 'aba-s',
+        windowId: `${session}:c`,
+        toolCalls: 2,
+        errors,
+      })
+    }
+    await addVersion(t0, 'aaaa1111', 's0', 0)
+    await addVersion(t0 + 10_000, 'bbbb2222', 's1', 2)
+    await addVersion(t0 + 20_000, 'aaaa1111', 's2', 0)
+    await store.queue
+    const report = await createAnalyzer(fakeCtx(), { dataDir: dir, minSamples: 1 }).build()
+    const versions = report.skills[0].versions
+    assert.deepEqual(
+      versions.map((item) => item.hash),
+      ['aaaa1111', 'bbbb2222', 'aaaa1111'],
+    )
+    assert.deepEqual(
+      versions.map((item) => item.loads),
+      [1, 1, 1],
+    )
+    assert.deepEqual(
+      versions.map((item) => item.errRate),
+      [0, 1, 0],
+    )
+    assert.deepEqual(
+      versions.map((item) => item.at),
+      [t0, t0 + 10_000, t0 + 20_000],
+    )
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('catalog audit checks references of unused skills and reports broken references', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'skill-eval-audit-integrity-'))
+  try {
+    const skillDir = path.join(dir, 'skills', 'broken-ref')
+    await mkdir(skillDir, { recursive: true })
+    const ctx = {
+      on: () => () => {},
+      skills: {
+        async snapshot() {
+          return {
+            skills: [
+              {
+                name: 'broken-ref',
+                description: 'Use when auditing broken references in skills.',
+                source: 'user-dsh',
+                path: path.join(skillDir, 'SKILL.md'),
+                resourceBase: { kind: 'directory', path: skillDir },
+              },
+            ],
+            complete: true,
+          }
+        },
+        async get() {
+          return {
+            content: '# Broken\n\nSee references/missing.md for details.\n',
+            path: path.join(skillDir, 'SKILL.md'),
+          }
+        },
+      },
+    }
+    const report = await createAnalyzer(ctx, { dataDir: dir }).build()
+    assert.equal(report.catalog.totalSkills, 1)
+    const entry = report.catalog.unused[0]
+    assert.ok(entry)
+    const refCheck = entry.failedChecks.find((check) => check.id === 'reference-integrity')
+    assert.ok(refCheck, 'broken reference must be recorded as a failed check')
+    assert.equal(refCheck.fraction, 0)
+    assert.equal(entry.scanStatus, 'findings')
+    assert.equal(report.catalog.scanStatus, 'findings')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })

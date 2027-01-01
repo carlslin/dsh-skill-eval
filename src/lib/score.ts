@@ -125,8 +125,12 @@ const CORRECTION_PATTERNS = [
  */
 export function isCorrection(text: unknown): boolean {
   if (typeof text !== 'string' || text.length === 0) return false
-  const t = text.trim().slice(0, 400)
-  if (t.length === 0) return false
+  const t = text
+    .trim()
+    .replace(/没(?:有|什么)?问题/g, '')
+    .replace(/\bnothing(?:\s+is)?\s+wrong\b/gi, '')
+    .replace(/\bnot(?:\s+that)?\s+wrong\b/gi, '')
+  if (t.trim().length === 0) return false
   return CORRECTION_PATTERNS.some((re) => re.test(t))
 }
 
@@ -175,6 +179,7 @@ interface StaticView {
 export interface Integrity {
   checked: number
   missing?: string[]
+  missingCount?: number
   ok?: boolean
 }
 
@@ -309,7 +314,12 @@ const STATIC_CHECKS: Array<{ id: string; weight: number; label: string; evaluate
         const integrity = s.integrity
         if (!integrity || typeof integrity.checked !== 'number') return null
         if (integrity.checked === 0) return null
-        const missing = integrity.missing?.length ?? 0
+        const missing =
+          typeof integrity.missingCount === 'number' &&
+          Number.isFinite(integrity.missingCount) &&
+          integrity.missingCount >= 0
+            ? integrity.missingCount
+            : (integrity.missing?.length ?? 0)
         return (integrity.checked - missing) / integrity.checked
       },
     },
@@ -577,7 +587,12 @@ export function aggregate(samples: unknown, options: { cacheReadWeight?: number 
 
   // Explicit feedback replaces the text-correction heuristic where it exists:
   // ratings are first-class DSH events, editable and bound to a message id.
-  const feedback = { positive: 0, negative: 0, categories: {} as Record<string, number>, notes: [] as string[] }
+  const feedback = {
+    positive: 0,
+    negative: 0,
+    categories: Object.create(null) as Record<string, number>,
+    notes: [] as string[],
+  }
   const outcomes = {
     deliverables: 0,
     workspaceChanges: 0,

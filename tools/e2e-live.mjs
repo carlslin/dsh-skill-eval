@@ -200,6 +200,7 @@ async function main() {
       'You must first call the skill tool with name "' +
       E2E_SKILL +
       '" and follow the loaded instructions. Then reply with the exact marker the skill contains. Do not call any other tool.'
+    const turnStartedAt = Date.now()
     const turn = await run('dsh', [options.profile, '--patch', skillsPatch, '--json', prompt], {
       cwd: workdir,
       env: { DSH_PROFILE: options.profile, DSH_HOME: dshHome },
@@ -212,7 +213,13 @@ async function main() {
     }
 
     const events = await readEvents(path.join(dataDir, 'events.jsonl'))
-    const telemetry = verifyTelemetry(events, { marker, replyText: turn.stdout + '\n' + turn.stderr })
+    const telemetry = verifyTelemetry(events, {
+      marker,
+      replyText: turn.stdout + '\n' + turn.stderr,
+      since: turnStartedAt,
+      turnExitCode: turn.code,
+      timedOut: turn.timedOut,
+    })
     rows.push(...telemetry.rows)
     printRows('Telemetry', telemetry.rows)
 

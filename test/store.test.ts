@@ -322,6 +322,49 @@ test('incremental readAll cache matches fresh reads and survives mutation and tr
   })
 })
 
+test('readAll cache detects a larger in-place rewrite at the same inode', async () => {
+  await withStore(async (store) => {
+    await store.append({ t: 'skill', at: 1, sessionId: 's', skill: 'old', callId: 'c1', ok: true })
+    const first = await store.readAll()
+    assert.equal(first.length, 1)
+    const newContent =
+      [
+        JSON.stringify({
+          t: 'skill',
+          at: 2,
+          sessionId: 's',
+          skill: 'new-a',
+          callId: 'c2',
+          ok: true,
+          pad: 'x'.repeat(80),
+        }),
+        JSON.stringify({ t: 'skill', at: 3, sessionId: 's', skill: 'new-b', callId: 'c3', ok: true }),
+      ].join('\n') + '\n'
+    await writeFile(store.file, newContent, 'utf8')
+    const second = await store.readAll()
+    const fresh = await new EventStore(store.dir).readAll()
+    assert.deepEqual(second, fresh)
+    assert.deepEqual(
+      second.map((record) => record.skill),
+      ['new-a', 'new-b'],
+    )
+  })
+})
+
+test('readAll cache detects a same-size in-place rewrite via metadata change', async () => {
+  await withStore(async (store) => {
+    await store.append({ t: 'skill', at: 1, sessionId: 's', skill: 'old', callId: 'c1', ok: true })
+    await store.readAll()
+    const original = await readFile(store.file, 'utf8')
+    const replacement = original.replace('"old"', '"new"')
+    assert.equal(Buffer.byteLength(replacement), Buffer.byteLength(original))
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    await writeFile(store.file, replacement, 'utf8')
+    const second = await store.readAll()
+    assert.equal(second[0]?.skill, 'new')
+  })
+})
+
 test('foldSamples excludes loads older than the latest append-only reset marker', () => {
   const folded = foldSamples([
     { t: 'skill', at: 100, sessionId: 's', skill: 'alpha', callId: 'c1', ok: true },
@@ -334,6 +377,26 @@ test('foldSamples excludes loads older than the latest append-only reset marker'
   assert.equal(alpha?.samples.length, 1)
   assert.equal(alpha?.samples[0].at, 300)
   assert.equal(beta?.samples.length, 1)
+})
+
+test('foldSamples uses append order for reset markers at the same millisecond', () => {
+  const folded = foldSamples([
+    { t: 'skill', at: 100, sessionId: 's', skill: 'alpha', callId: 'c1', ok: true },
+    { t: 'reset', at: 100, skill: 'alpha' },
+    { t: 'skill', at: 100, sessionId: 's', skill: 'alpha', callId: 'c2', ok: true },
+  ])
+  const alpha = folded.find((item) => item.skill === 'alpha')
+  assert.equal(alpha?.samples.length, 1)
+  assert.equal(alpha?.samples[0].callId, 'c2')
+
+  const olderMarker = foldSamples([
+    { t: 'skill', at: 300, sessionId: 's', skill: 'alpha', callId: 'd1', ok: true },
+    { t: 'reset', at: 200, skill: 'alpha' },
+    { t: 'skill', at: 300, sessionId: 's', skill: 'alpha', callId: 'd2', ok: true },
+  ])
+  const after = olderMarker.find((item) => item.skill === 'alpha')
+  assert.equal(after?.samples.length, 1)
+  assert.equal(after?.samples[0].callId, 'd2')
 })
 
 test('readAll does not duplicate records when bytes are appended between stat and read', async () => {
