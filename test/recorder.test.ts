@@ -1128,6 +1128,125 @@ test('feedback repair keeps redacted notes redacted', async () => {
   }
 })
 
+test('legacy single-message window feedback is replaced exactly and stays redacted', async () => {
+  const { dir, store } = await tempStore()
+  const ctx = fakeCtx()
+  await store.append({
+    t: 'window',
+    v: 1,
+    at: 1000,
+    windowId: 'legacy-single',
+    sessionId: 'session-1',
+    skill: 'pdf',
+    toolCalls: 1,
+    errors: 0,
+    errorNames: [],
+    corrections: [],
+    otherSkills: [],
+    turnEnded: true,
+    truncated: false,
+    messageIds: ['msg-1'],
+    feedback: { positive: 1, negative: 0, categories: { good: 1 }, notes: ['old note'] },
+    closeReason: 'user-turn',
+  })
+  await store.queue
+  const recorder = createRecorder(ctx, { windowToolCalls: 12, windowTtlMs: 60_000, redactCorrections: true }, { store })
+  try {
+    sessionEvent(ctx, 'feedback/message-put', {
+      item: { messageId: 'msg-1', rating: 'negative', category: 'bad', note: 'new secret text' },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    let records = await settle(store)
+    let latest = records.filter((record) => record.t === 'window' && record.windowId === 'legacy-single').at(-1) as
+      Fake | undefined
+    assert.ok(latest)
+    assert.equal(latest.feedback?.positive, 0, 'old positive rating is replaced, not accumulated')
+    assert.equal(latest.feedback?.negative, 1)
+    assert.equal(latest.feedback?.categories.bad, 1)
+    assert.equal(latest.feedback?.categories.good, undefined, 'old category is replaced')
+    assert.equal(latest.feedback?.notes?.length, 1)
+    assert.match(String(latest.feedback?.notes?.[0] ?? ''), /redacted/)
+    assert.doesNotMatch(JSON.stringify(latest), /new secret text|old note/)
+    assert.equal(latest.feedbackItems?.['msg-1']?.rating, 'negative')
+    assert.match(String(latest.feedbackItems?.['msg-1']?.note ?? ''), /redacted/)
+
+    sessionEvent(ctx, 'feedback/message-delete', { messageId: 'msg-1' })
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    records = await settle(store)
+    latest = records.filter((record) => record.t === 'window' && record.windowId === 'legacy-single').at(-1) as
+      Fake | undefined
+    assert.ok(latest)
+    assert.equal(latest.feedback?.negative ?? 0, 0, 'deletion replaces the legacy rating exactly')
+    assert.equal(latest.feedback?.positive ?? 0, 0)
+    assert.equal(Object.keys(latest.feedback?.categories ?? {}).length, 0)
+  } finally {
+    await recorder.dispose()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('legacy multi-message window migration replaces ambiguous feedback without double counting', async () => {
+  const { dir, store } = await tempStore()
+  const ctx = fakeCtx()
+  await store.append({
+    t: 'window',
+    v: 1,
+    at: 1000,
+    windowId: 'legacy-multi',
+    sessionId: 'session-1',
+    skill: 'pdf',
+    toolCalls: 1,
+    errors: 0,
+    errorNames: [],
+    corrections: [],
+    otherSkills: [],
+    turnEnded: true,
+    truncated: false,
+    messageIds: ['msg-1', 'msg-2'],
+    feedback: {
+      positive: 1,
+      negative: 1,
+      categories: { good: 1, bad: 1 },
+      notes: ['first note', 'second note'],
+    },
+    closeReason: 'user-turn',
+  })
+  await store.queue
+  const recorder = createRecorder(ctx, { windowToolCalls: 12, windowTtlMs: 60_000 }, { store })
+  try {
+    sessionEvent(ctx, 'feedback/message-put', {
+      item: { messageId: 'msg-2', rating: 'positive', category: 'good' },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    let records = await settle(store)
+    let latest = records.filter((record) => record.t === 'window' && record.windowId === 'legacy-multi').at(-1) as
+      Fake | undefined
+    assert.ok(latest)
+    assert.equal(latest.feedback?.positive, 1, 'no double count of the updated message')
+    assert.equal(latest.feedback?.negative, 0)
+    assert.equal(latest.feedback?.categories.good, 1)
+    assert.equal(latest.feedback?.categories.bad, undefined)
+    assert.equal(latest.feedback?.notes?.length ?? 0, 0, 'ambiguous legacy notes are dropped')
+
+    // Afterwards every message is tracked exactly.
+    sessionEvent(ctx, 'feedback/message-put', {
+      item: { messageId: 'msg-1', rating: 'negative', category: 'bad' },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    records = await settle(store)
+    latest = records.filter((record) => record.t === 'window' && record.windowId === 'legacy-multi').at(-1) as
+      Fake | undefined
+    assert.ok(latest)
+    assert.equal(latest.feedback?.positive, 1)
+    assert.equal(latest.feedback?.negative, 1)
+    assert.equal(latest.feedback?.categories.good, 1)
+    assert.equal(latest.feedback?.categories.bad, 1)
+  } finally {
+    await recorder.dispose()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 test('out-of-order async static resolves do not regress the fingerprint or duplicate edits', async () => {
   const realNow = Date.now
   let clock = 1_000_000

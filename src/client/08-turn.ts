@@ -47,25 +47,39 @@ function TurnSkillCardBody(props: TurnSlotProps) {
   const { lang, t } = useLang()
   const state = useStore()
   const turnNumber = turnNumberOf(turn)
+  const range = state.timeRange || 'all'
 
   const retryRef = useRef({ key: '', count: 0 })
   useEffect(() => {
-    ensureReport()
-  }, [sessionId, turnNumber])
+    acquireReport()
+    return () => releaseReport()
+  }, [])
+  useEffect(() => {
+    ensureTurnReport()
+  }, [sessionId, turnNumber, range])
   // ensureReport() has a 10 s warm-cache window; a turn that settles inside it
   // has no turnLoads row yet and would render nothing forever. Retry twice.
   useEffect(() => {
     if (turnNumber === null) return undefined
-    const data = state.data
-    if (!data || !Array.isArray(data.turnLoads)) return undefined
-    if (data.turnLoads.some((row) => row.sessionId === sessionId && row.turn === turnNumber)) return undefined
+    const data = turnReportData(state)
+    if (!data || !Array.isArray(data.turnLoads)) {
+      // Only retry an empty all-time snapshot after a fetch attempt; before the
+      // first report arrives there is nothing to retry yet.
+      if (data || !(state.turnFetchedAt ?? 0)) return undefined
+    } else if (data.turnLoads.some((row) => row.sessionId === sessionId && row.turn === turnNumber)) {
+      return undefined
+    }
     const key = sessionId + ':' + turnNumber
     if (retryRef.current.key !== key) retryRef.current = { key, count: 0 }
     if (retryRef.current.count >= 2) return undefined
     retryRef.current.count += 1
-    const timer = setTimeout(() => load(), 1200)
+    const timer = setTimeout(() => {
+      const current = store.get().timeRange || 'all'
+      if (current === 'all') load()
+      else loadTurnReport()
+    }, 1200)
     return () => clearTimeout(timer)
-  }, [sessionId, turn, turnNumber, state.data, state.fetchedAt])
+  }, [sessionId, turn, turnNumber, state.data, state.turnData, state.fetchedAt, state.turnFetchedAt, range])
 
   if (!turn) return null
   // `status` is 'closed' on current hosts; older/other builds may omit it or
@@ -73,7 +87,7 @@ function TurnSkillCardBody(props: TurnSlotProps) {
   const status = typeof turn.status === 'string' ? turn.status.toLowerCase() : ''
   if (status && /run|stream|pending|activ|progress/.test(status)) return null
   if (turnNumber === null) return null
-  const data = state.data
+  const data = turnReportData(state)
   const rows = ((data && data.turnLoads) || []).filter((row) => row.sessionId === sessionId && row.turn === turnNumber)
   if (rows.length === 0) return null
 

@@ -233,7 +233,7 @@ interface StaticInput {
   security?: SecurityReport | null
 }
 
-type Gate = { level: 'strong' | 'mean' | 'weak' | 'none'; ci: Interval | null }
+type Gate = { level: 'strong' | 'mean' | 'weak' | 'none'; ci: Interval | null; smallSample?: boolean }
 
 /**
  * Noise-floor gate: keep the rule's severity only when the measured rate is
@@ -255,7 +255,7 @@ function gated(
     const ci = bootstrapRate(windows, isHit, { resamples, seed: 17 })
     if (!ci) return { level: 'mean', ci: null }
     if (ci.mean <= threshold) return { level: 'none', ci }
-    return { level: 'weak', ci }
+    return { level: 'weak', ci, smallSample: true }
   }
   const ci = bootstrapRate(windows, isHit, { resamples, seed: 17 })
   if (!ci) return { level: 'mean', ci: null }
@@ -271,7 +271,7 @@ function gatedCalls(windows: WindowRecord[] | null | undefined, threshold: numbe
     const ci = bootstrapCallRate(windows, { resamples, seed: 17 })
     if (!ci) return { level: 'mean', ci: null }
     if (ci.mean <= threshold) return { level: 'none', ci }
-    return { level: 'weak', ci }
+    return { level: 'weak', ci, smallSample: true }
   }
   const ci = bootstrapCallRate(windows, { resamples, seed: 17 })
   if (!ci) return { level: 'mean', ci: null }
@@ -280,12 +280,15 @@ function gatedCalls(windows: WindowRecord[] | null | undefined, threshold: numbe
   return { level: 'none', ci }
 }
 
-function noiseNote(ci: Interval | null, threshold: number, level: Gate['level']): string {
-  if (!ci) return ''
+function noiseNote(gate: Gate, threshold: number): string {
+  if (!gate.ci) return ''
+  const ci = gate.ci
   const base = ` (95% interval ${Math.round(ci.low * 100)}-${Math.round(ci.high * 100)}%, threshold ${Math.round(
     threshold * 100,
   )}%`
-  return level === 'strong' ? `${base})` : `${base} — not outside noise yet)`
+  if (gate.level === 'strong') return `${base})`
+  if (gate.smallSample && ci.low > threshold) return `${base} — small-sample cap (kept at info))`
+  return `${base} — not outside noise yet)`
 }
 
 export function buildAdvice({
@@ -349,7 +352,7 @@ export function buildAdvice({
       severity: errGate.level === 'strong' ? 'critical' : 'info',
       dimension: 'reliability',
       title: 'Tool errors spike after this skill is loaded',
-      evidence: `${pct(stats.errRate)} of the ${stats.toolCalls} tool calls inside the window failed${noiseNote(errGate.ci, 0.25, errGate.level)}${
+      evidence: `${pct(stats.errRate)} of the ${stats.toolCalls} tool calls inside the window failed${noiseNote(errGate, 0.25)}${
         Object.keys(stats.errorNames).length ? ` (${topKeys(stats.errorNames).join(', ')})` : ''
       }`,
       fix: 'Add the exact commands/paths the body assumes, a preflight check section, and a documented fallback path, so the model stops guessing after loading.',
@@ -379,7 +382,7 @@ export function buildAdvice({
         title: 'The agent loop breaks after this skill is loaded',
         evidence: `${pct(stats.loopErrorRate)} of runs hit an agent-loop error after the load${
           Object.keys(stats.loopErrorNames ?? {}).length ? ` (${topKeys(stats.loopErrorNames).join(', ')})` : ''
-        }${noiseNote(loopGate.ci, 0.2, loopGate.level)}`,
+        }${noiseNote(loopGate, 0.2)}`,
         fix: 'The body is steering the model into an unreachable state (a tool or command that does not exist, an instruction that cannot be followed). Check every tool/command the body names and remove steps the loop cannot execute.',
       })
     }
@@ -410,7 +413,7 @@ export function buildAdvice({
       title: 'The user rejects the result right after the skill runs',
       evidence: `${pct(stats.correctionRate)} of runs were followed by a correcting message (e.g. “${
         escapeMdInline(stats.corrections[0] ?? '', 80) ?? ''
-      }”)${noiseNote(correctionGate.ci, 0.3, correctionGate.level)}`,
+      }”)${noiseNote(correctionGate, 0.3)}`,
       fix: 'The body likely ignores stated constraints. Tighten the output contract and the "do not" list; add a short self-check the model must run before answering.',
     })
   }
@@ -430,7 +433,7 @@ export function buildAdvice({
       severity: abandonGate.level === 'strong' ? 'warning' : 'info',
       dimension: 'effectiveness',
       title: 'Loaded skills are often ignored',
-      evidence: `${pct(stats.abandonRate)} of runs made zero tool calls after the load and produced no follow-through${noiseNote(abandonGate.ci, 0.3, abandonGate.level)}`,
+      evidence: `${pct(stats.abandonRate)} of runs made zero tool calls after the load and produced no follow-through${noiseNote(abandonGate, 0.3)}`,
       fix: 'Make the first screen of the skill an imperative checklist ("step 1 do X with tool Y"). A body that only explains background gets read and dropped.',
     })
   }
@@ -444,7 +447,7 @@ export function buildAdvice({
       title: 'Trigger surface overlaps another skill',
       evidence: `${pct(stats.siblingRate)} of runs loaded another skill in the same window: ${topKeys(
         stats.siblings,
-      ).join(', ')}${noiseNote(siblingGate.ci, 0.3, siblingGate.level)}`,
+      ).join(', ')}${noiseNote(siblingGate, 0.3)}`,
       fix: 'Differentiate the description/whenToUse from the colliding skill and add explicit anti-triggers ("do not use for …").',
     })
   }

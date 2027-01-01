@@ -183,6 +183,31 @@ export interface Integrity {
   ok?: boolean
 }
 
+export const DEFAULT_CATALOG_DESCRIPTION_MAX_LENGTH = 500
+
+/** Accept the host's configured catalog description cap, falling back to DSH's default. */
+export function resolveCatalogDescriptionMaxLength(value: unknown): number {
+  const n = Number(value)
+  return Number.isInteger(n) && n >= 3 ? n : DEFAULT_CATALOG_DESCRIPTION_MAX_LENGTH
+}
+
+/**
+ * Render a description the way @deepseek-ai/dsh-tool-skill does in the model
+ * catalog: whitespace-normalized, cut to the configured cap with an ellipsis.
+ */
+export function truncateCatalogDescription(
+  value: unknown,
+  maxLength: number = DEFAULT_CATALOG_DESCRIPTION_MAX_LENGTH,
+): { text: string; truncated: boolean } {
+  const normalized = String(value ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  const max = resolveCatalogDescriptionMaxLength(maxLength)
+  return normalized.length <= max
+    ? { text: normalized, truncated: false }
+    : { text: `${normalized.slice(0, max - 3)}...`, truncated: true }
+}
+
 export interface SkillSummary {
   name?: string
   description?: string
@@ -347,6 +372,8 @@ export function staticProfile(
     integrity?: Integrity | null
     /** Exact description from the durable session catalog, when captured. */
     catalogDescription?: string
+    /** Maximum rendered catalog description length from the dsh-tool-skill config. */
+    catalogDescriptionMaxLength?: number
     /** Whether the catalog discovery completed (ctx.skills.snapshot().complete). */
     catalogComplete?: boolean
     security?: SecurityReport | null
@@ -358,15 +385,15 @@ export function staticProfile(
   const sectionCount = (content.match(/^##\s+\S/gm) ?? []).length
   const rawDescription = (summary.description ?? '').replace(/\s+/g, ' ').trim()
   // DSH renders only name + description, whitespace-normalized and cut to the
-  // catalog cap (500 by default) with a trailing ellipsis. Without a captured
+  // configured catalog cap (500 by default) with a trailing ellipsis. Without a captured
   // catalog we reconstruct that shape so authoring checks cannot reward text
   // the model never sees.
-  const reconstructed = rawDescription.length <= 500 ? rawDescription : `${rawDescription.slice(0, 497)}...`
-  const catalogDescription = typeof options.catalogDescription === 'string' ? options.catalogDescription : reconstructed
+  const rendered = truncateCatalogDescription(summary.description, options.catalogDescriptionMaxLength)
+  const catalogDescription = typeof options.catalogDescription === 'string' ? options.catalogDescription : rendered.text
   const catalogTruncated =
     typeof options.catalogDescription === 'string'
       ? options.catalogDescription.length < rawDescription.length
-      : rawDescription.length > 500
+      : rendered.truncated
   const invocation = summary.invocation
   const modelInvocable = !invocation || invocation.modelInvocable !== false
   const modality = classifySkillModality({ name: summary.name, content, path: summary.path ?? definition?.path })

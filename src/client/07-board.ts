@@ -165,8 +165,10 @@ function BoardPanel() {
   const configOpenerRef = useRef<Element | null>(null)
   const configDialogRef = useRef<HTMLDivElement | null>(null)
   useEffect(() => {
+    acquireReport()
     ensureReport()
     return () => {
+      releaseReport()
       mounted.current = false
       if (copyTimer.current) clearTimeout(copyTimer.current)
       if (copyJsonTimer.current) clearTimeout(copyJsonTimer.current)
@@ -479,7 +481,9 @@ function BoardPanel() {
       data && !data.scoring
         ? h('div', { className: 'sev-stale' }, h('b', null, t.staleTitle), h('span', null, t.staleHint))
         : null,
-      state.error ? h('div', { className: 'sev-error' }, t.failed + ': ' + state.error + ' — ' + DATA_URL) : null,
+      state.error
+        ? h('div', { className: 'sev-error' }, t.failed + ': ' + reportErrorText(state.error, t) + ' — ' + DATA_URL)
+        : null,
       data && data.totals && data.totals.storeError
         ? h('div', { className: 'sev-error' }, t.storeError + ': ' + data.totals.storeError)
         : null,
@@ -1164,13 +1168,51 @@ function CatalogAuditBar(props: {
   const unused = Array.isArray(catalog.unused) ? catalog.unused : []
   const scanFailed = catalog.scanStatus === 'failed'
   const omittedCount = Number(catalog.omittedCount || 0)
-  const summary = scanFailed
+  const complete = catalog.complete !== false
+  const discoveryComplete = catalog.discoveryComplete !== false
+  const auditComplete = catalog.auditComplete !== false
+  const hasState =
+    typeof catalog.complete === 'boolean' ||
+    typeof catalog.discoveryComplete === 'boolean' ||
+    typeof catalog.auditComplete === 'boolean' ||
+    typeof catalog.scanStatus === 'string'
+  const scanLabel = scanFailed
+    ? t.catalogScanFailed
+    : catalog.scanStatus === 'partial'
+      ? t.catalogScanPartial
+      : catalog.scanStatus === 'findings'
+        ? t.catalogScanFindings
+        : catalog.scanStatus === 'empty'
+          ? t.catalogScanEmpty
+          : t.catalogScanPassed
+  const stateSummaryParts: string[] = []
+  if (hasState) {
+    if (!complete || catalog.scanStatus === 'partial') {
+      stateSummaryParts.push(t.catalogPartial)
+      if (!discoveryComplete) stateSummaryParts.push(t.catalogDiscoveryIncomplete)
+      if (!auditComplete) stateSummaryParts.push(t.catalogAuditIncomplete)
+    } else {
+      stateSummaryParts.push(t.catalogComplete)
+    }
+  }
+  const stateSummary = stateSummaryParts.join(' · ')
+  const baseSummary = scanFailed
     ? t.catalogScanFailed
     : `${catalog.totalSkills ?? 0} ` +
       t.catalogStats
         .replace('{unused}', String(catalog.unusedSkills ?? unused.length))
         .replace('{total}', Number(catalog.estimatedCatalogTokensPerTurn || 0).toLocaleString())
         .replace('{waste}', Number(catalog.unusedCatalogTokensPerTurn || 0).toLocaleString())
+  const summary = stateSummary ? `${baseSummary} · ${stateSummary}` : baseSummary
+  const stateRows: Array<[string, string]> = []
+  if (hasState) {
+    stateRows.push([
+      t.catalogDiscovery,
+      discoveryComplete ? t.catalogDiscoveryComplete : t.catalogDiscoveryIncompleteValue,
+    ])
+    stateRows.push([t.catalogAudit, auditComplete ? t.catalogAuditComplete : t.catalogAuditIncompleteValue])
+    if (typeof catalog.scanStatus === 'string') stateRows.push([t.catalogScanStatus, scanLabel])
+  }
   return h(
     'section',
     { className: 'sev-catalog-bar' },
@@ -1204,6 +1246,13 @@ function CatalogAuditBar(props: {
       ? h(
           Fragment,
           null,
+          stateRows.length > 0
+            ? h(
+                'div',
+                { className: 'sev-catalog-state' },
+                stateRows.map(([label, value]) => h('span', { key: label }, h('b', null, label + ': '), value)),
+              )
+            : null,
           h(
             'div',
             { className: 'sev-table sev-table--catalog' },

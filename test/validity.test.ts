@@ -46,6 +46,7 @@ test('validity counts coverage, advice and ledger without inventing metrics', ()
       accept: 1,
       warn: 1,
       reject: 1,
+      unreviewed: 0,
       dimensions: { static: 1, reliability: 1 },
       withHypothesis: 1,
     },
@@ -190,4 +191,26 @@ test('validity does not blame minSamples for a non-provisional skill without a C
   assert.ok(line)
   assert.match(line, /^1 skill\(s\) have no interval/)
   assert.doesNotMatch(line, /n < 1|provisional/)
+})
+
+test('unreviewed auto-edits are exposed separately and not counted as screened', () => {
+  const validity = buildValidity(
+    report({
+      edits: [
+        { verdict: 'accept', dimension: 'static', hypothesis: 'h' },
+        { verdict: 'unreviewed', dimension: 'static', hypothesis: 'auto-detected skill change (unreviewed)' },
+        { verdict: 'reject', dimension: 'reliability', hypothesis: '' },
+      ],
+    }),
+  )
+  assert.equal(validity.ledger.total, 2)
+  assert.equal(validity.ledger.accept, 1)
+  assert.equal(validity.ledger.warn, 0)
+  assert.equal(validity.ledger.reject, 1)
+  assert.equal(validity.ledger.unreviewed, 1)
+  const text = renderValidityMarkdown(validity)
+  assert.match(text, /ledger: 2 edit\(s\) screened — 1 accept · 0 warn · 1 reject · 1 unreviewed/)
+  assert.doesNotMatch(text, /3 edit\(s\) screened/)
+  assert.ok(validity.canSay.some((line) => /unreviewed/.test(line)))
+  assert.ok(validity.canSayZh.some((line) => /未经审查/.test(line)))
 })

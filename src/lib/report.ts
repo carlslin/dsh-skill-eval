@@ -2,6 +2,7 @@ import { stat as statFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { EventStore, resolveDataDir, foldSamples } from './store.ts'
 import {
+  DEFAULT_CATALOG_DESCRIPTION_MAX_LENGTH,
   RUBRIC_VERSION,
   aggregate,
   estimateCatalogTokens,
@@ -9,6 +10,7 @@ import {
   resolveThresholds,
   scoreSkill,
   staticProfile,
+  truncateCatalogDescription,
 } from './score.ts'
 export { normalizeWeights, resolveThresholds }
 import { EDIT_DIMENSIONS } from './dimensions.ts'
@@ -20,7 +22,7 @@ import { buildAdvice, buildMcpAdvice, topAdvice } from './advice.ts'
 import { normalizeSecurityReport, type SecurityReport } from './security.ts'
 import { buildValidity } from './validity.ts'
 import { buildSteps, summarizeSteps, type Step } from './steps.ts'
-import { hashSeed } from './random.ts'
+import { hashHex, hashSeed } from './random.ts'
 import { checkReferences } from './integrity.ts'
 import type { FoldedSample } from './store.ts'
 import type { Host, StoredRecord, Thresholds, Weights } from './types.ts'
@@ -145,7 +147,7 @@ export function editHistoryOf({
   score: (subset: FoldedSample[]) => number | null
 }): EditPoint[] {
   const ordered = (edits ?? [])
-    .filter((edit) => edit && Number.isFinite(Number(edit.at)))
+    .filter((edit) => edit && Number.isFinite(Number(edit.at)) && edit.verdict !== 'reject')
     .map((edit) => ({ ...edit, at: Number(edit.at) }))
     .sort((a, b) => a.at - b.at)
   const seen = new Set<number>()
@@ -203,7 +205,7 @@ export function editImpactOf({
   ci: (subset: FoldedSample[]) => Interval95 | null
 }): EditImpact | null {
   const latest = (edits ?? [])
-    .filter((edit) => edit && Number.isFinite(Number(edit.at)))
+    .filter((edit) => edit && Number.isFinite(Number(edit.at)) && edit.verdict !== 'reject')
     .sort((a, b) => Number(b.at) - Number(a.at))[0]
   if (!latest) return null
   const at = Number(latest.at)
@@ -382,6 +384,24 @@ const emptyCatalogAudit = (scanStatus: CatalogScanStatus = 'empty', discoveryCom
 
 const isFiniteTs = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
 
+function legacyStaticFingerprint(record: StoredRecord, profile: StaticQuality): string {
+  const raw = record && record.static && typeof record.static === 'object' ? (record.static as Host) : {}
+  if (typeof raw.content === 'string') {
+    // Match staticProfile()'s contentHash formula so an old record carrying its
+    // body identifies the same version as a post-upgrade record.
+    return hashHex(
+      JSON.stringify({
+        description: typeof raw.description === 'string' ? raw.description : (profile.description ?? ''),
+        whenToUse: typeof raw.whenToUse === 'string' ? raw.whenToUse : (profile.whenToUse ?? ''),
+        content: raw.content,
+      }),
+    )
+  }
+  // Older stores stripped the body; fingerprint every stable field they kept.
+  const { capturedAt: _capturedAt, origin: _origin, ...stable } = profile
+  return hashHex(JSON.stringify(stable))
+}
+
 function normalizeStaticRecord(record: StoredRecord): StaticQuality | null {
   if (!record || !record.static || typeof record.static !== 'object' || Array.isArray(record.static)) return null
   const raw = record.static as Host
@@ -417,6 +437,12 @@ function normalizeStaticRecord(record: StoredRecord): StaticQuality | null {
           missing: Array.isArray(raw.integrity.missing)
             ? raw.integrity.missing.filter((item: unknown) => typeof item === 'string')
             : [],
+          ...(raw.integrity.missingCount !== undefined &&
+          raw.integrity.missingCount !== null &&
+          Number.isFinite(Number(raw.integrity.missingCount)) &&
+          Number(raw.integrity.missingCount) >= 0
+            ? { missingCount: Number(raw.integrity.missingCount) }
+            : {}),
         }
       : null
   return {
@@ -506,7 +532,7 @@ export function skillVersionsOf({
   for (const record of sortedStatics) {
     const profile = normalizeStaticRecord(record)
     if (!profile) continue
-    const hash = profile.contentHash ?? null
+    const hash = profile.contentHash ?? legacyStaticFingerprint(record, profile)
     if (hash && typeof record.windowId === 'string' && record.windowId.length > 0) {
       staticByWindowId.set(record.windowId, { hash, profile, at: isFiniteTs(record.at) ? record.at : null })
     }
@@ -607,10 +633,11 @@ export function skillVersionsOf({
   }> = []
   const preSamples = buckets.get(-1) ?? []
   if (preSamples.length > 0) {
+    const earliestStatic = boundaries.find((boundary) => boundary.source === 'static' && boundary.profile)
     segments.push({
       hash: null,
       at: isFiniteTs(preSamples[0]?.at) ? preSamples[0].at : null,
-      profile: fallbackStatic,
+      profile: earliestStatic?.profile ?? fallbackStatic,
       subset: preSamples,
     })
   }
@@ -678,7 +705,7 @@ export interface StaticQuality {
   path?: string | null
   resolved?: boolean
   contentHash?: string | null
-  integrity?: { checked: number; missing?: string[] } | null
+  integrity?: { checked: number; missing?: string[]; missingCount?: number } | null
   checks?: Array<{
     id: string
     label?: string
@@ -696,6 +723,50 @@ export interface StaticQuality {
   origin?: string
 }
 
+/** Read the live dsh-tool-skill catalog description cap from the Cordis loader. */
+export function catalogDescriptionMaxLengthOf(ctx: Host): number {
+  try {
+    const loader = typeof ctx?.get === 'function' ? ctx.get('loader') : ctx?.loader
+    if (!loader) return DEFAULT_CATALOG_DESCRIPTION_MAX_LENGTH
+    let rawEntries: Host =
+      typeof loader.entries === 'function'
+        ? loader.entries()
+        : loader.entries !== undefined
+          ? loader.entries
+          : loader.store && typeof loader.store === 'object'
+            ? Object.values(loader.store)
+            : null
+    if (rawEntries && typeof rawEntries === 'object' && typeof rawEntries[Symbol.iterator] !== 'function') {
+      rawEntries = Object.values(rawEntries)
+    }
+    if (!rawEntries || typeof rawEntries[Symbol.iterator] !== 'function') {
+      return DEFAULT_CATALOG_DESCRIPTION_MAX_LENGTH
+    }
+    for (const entry of rawEntries) {
+      if (!entry || typeof entry !== 'object') continue
+      const options = entry.options && typeof entry.options === 'object' ? entry.options : entry
+      const name = typeof options.name === 'string' ? options.name : ''
+      if (
+        name !== '@deepseek-ai/dsh-tool-skill' &&
+        name !== 'dsh-tool-skill' &&
+        name !== 'tool-skill' &&
+        !name.endsWith('/dsh-tool-skill') &&
+        !name.startsWith('@deepseek-ai/dsh-tool-skill/')
+      ) {
+        continue
+      }
+      if (options.disabled === true) continue
+      const config = options.config && typeof options.config === 'object' ? options.config : null
+      const rawValue = config?.catalogDescriptionMaxLength
+      const value = Number(rawValue)
+      if (rawValue !== undefined && rawValue !== null && Number.isInteger(value) && value >= 3) return value
+    }
+  } catch {
+    // fall back to the host default
+  }
+  return DEFAULT_CATALOG_DESCRIPTION_MAX_LENGTH
+}
+
 /**
  * Ties the append-only store to the live skill catalog.
  *
@@ -709,7 +780,14 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
   const scopeIds = new WeakMap<object, number>()
   let nextScopeId = 1
   let cacheGeneration = 0
-  let reportCache: { stamp: string; at: number; gen: number; scope: string; report: Report } | null = null
+  let reportCache: {
+    stamp: string
+    at: number
+    gen: number
+    scope: string
+    catalogMaxLength: number
+    report: Report
+  } | null = null
 
   const scopeKey = (scope: unknown): string => {
     if (scope === undefined || scope === null) return 'global'
@@ -738,7 +816,8 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
     lookupOptions(scope, process.cwd()),
   ]
 
-  const staticKey = (scope: unknown, name: string): string => `${scopeKey(scope)}\u0000${name}`
+  const staticKey = (scope: unknown, name: string, catalogMaxLength: number): string =>
+    `${scopeKey(scope)}\u0000${catalogMaxLength}\u0000${name}`
 
   const invalidate = () => {
     cacheGeneration += 1
@@ -754,10 +833,11 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
     catalogComplete: boolean,
     gen: number,
     scope: unknown,
+    catalogMaxLength: number,
   ): Promise<{ status: 'ok' | 'unavailable' | 'failed'; profile: StaticQuality | null }> {
     const name = String(summary?.name ?? '')
     if (!name) return { status: 'unavailable', profile: null }
-    const key = staticKey(scope, name)
+    const key = staticKey(scope, name, catalogMaxLength)
     if (gen === cacheGeneration && staticCache.has(key)) {
       const cached = staticCache.get(key) ?? null
       return { status: cached ? 'ok' : 'unavailable', profile: cached }
@@ -785,7 +865,11 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
       } catch {
         integrity = null
       }
-      const profile = staticProfile(summary, definition, { integrity, catalogComplete })
+      const profile = staticProfile(summary, definition, {
+        integrity,
+        catalogComplete,
+        catalogDescriptionMaxLength: catalogMaxLength,
+      })
       if (gen === cacheGeneration) staticCache.set(key, profile)
       return { status: profile ? 'ok' : 'unavailable', profile }
     } catch {
@@ -798,9 +882,13 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
    * profile captured at load time, which is the only path that knows the
    * agent-scoped layer the skill was resolved from.
    */
-  async function catalogStatic(name: string, scope?: unknown): Promise<StaticQuality | null | undefined> {
+  async function catalogStatic(
+    name: string,
+    scope?: unknown,
+    catalogMaxLength: number = DEFAULT_CATALOG_DESCRIPTION_MAX_LENGTH,
+  ): Promise<StaticQuality | null | undefined> {
     const gen = cacheGeneration
-    const key = staticKey(scope, name)
+    const key = staticKey(scope, name, catalogMaxLength)
     if (staticCache.has(key)) return staticCache.get(key)
     const inflightKey = `${gen}:${key}`
     const pending = inflightStatic.get(inflightKey)
@@ -817,7 +905,10 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
           const summary = (snapshot?.skills ?? []).find((s: Host) => s.name === name)
           if (!summary) continue
           const definition = await ctx.skills.get(name, options)
-          profile = staticProfile(summary, definition, { catalogComplete: snapshot?.complete !== false })
+          profile = staticProfile(summary, definition, {
+            catalogComplete: snapshot?.complete !== false,
+            catalogDescriptionMaxLength: catalogMaxLength,
+          })
           break
         } catch {
           sawError = true
@@ -835,7 +926,12 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
     }
   }
 
-  async function buildCatalogAudit(activeNames: Set<string>, gen: number, scope?: unknown): Promise<CatalogAudit> {
+  async function buildCatalogAudit(
+    activeNames: Set<string>,
+    gen: number,
+    scope?: unknown,
+    catalogMaxLength: number = DEFAULT_CATALOG_DESCRIPTION_MAX_LENGTH,
+  ): Promise<CatalogAudit> {
     if (!ctx?.skills) return emptyCatalogAudit('empty', true)
     let snapshot: { skills?: Host[]; complete?: boolean } | null = null
     let chosenOptions: Record<string, unknown> = {}
@@ -876,11 +972,9 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
       modelInvocable: boolean
     }> = []
     for (const [name, summary] of byName) {
-      const rawDesc = String(summary.description ?? '')
-        .replace(/\s+/g, ' ')
-        .trim()
-      const catalogDesc = rawDesc.length <= 500 ? rawDesc : `${rawDesc.slice(0, 497)}...`
-      const catalogTruncated = rawDesc.length > 500
+      const rendered = truncateCatalogDescription(summary.description, catalogMaxLength)
+      const catalogDesc = rendered.text
+      const catalogTruncated = rendered.truncated
       const modelInvocable = !summary.invocation || summary.invocation.modelInvocable !== false
       const catalogTokens = estimateCatalogTokens(name, catalogDesc)
       if (modelInvocable) estimatedCatalogTokensPerTurn += catalogTokens
@@ -902,7 +996,14 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
         const index = cursor
         cursor += 1
         const item = targets[index]
-        const res = await resolveStaticFromSummary(item.summary, chosenOptions, discoveryComplete, gen, scope)
+        const res = await resolveStaticFromSummary(
+          item.summary,
+          chosenOptions,
+          discoveryComplete,
+          gen,
+          scope,
+          catalogMaxLength,
+        )
         const sp = res.profile
         const sec = sp?.security ?? null
         const failedChecks = Array.isArray(sp?.failedChecks) ? sp.failedChecks : []
@@ -980,8 +1081,9 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
     name: string,
     records: readonly StoredRecord[] = [],
     scope?: unknown,
+    catalogMaxLength: number = DEFAULT_CATALOG_DESCRIPTION_MAX_LENGTH,
   ): Promise<StaticQuality | null | undefined> {
-    const profile = (await catalogStatic(name, scope)) ?? recordedStatic(records, name)
+    const profile = (await catalogStatic(name, scope, catalogMaxLength)) ?? recordedStatic(records, name)
     if (!profile || typeof profile !== 'object' || !('content' in profile)) return profile
     // old static records embedded the whole body; never surface it again
     const { content: _body, ...rest } = profile
@@ -996,6 +1098,7 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
     const stamp = await store.stamp()
     const gen = cacheGeneration
     const reportScope = scopeKey(options.scope)
+    const catalogMaxLength = catalogDescriptionMaxLengthOf(ctx)
     const hasFilter =
       Boolean(options.skill) || (typeof options.sinceMs === 'number' && Number.isFinite(options.sinceMs))
     if (
@@ -1003,19 +1106,24 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
       reportCache &&
       reportCache.gen === gen &&
       reportCache.scope === reportScope &&
+      reportCache.catalogMaxLength === catalogMaxLength &&
       reportCache.stamp === stamp &&
       Date.now() - reportCache.at < 2000
     ) {
       return reportCache.report
     }
-    const report = await compute(options, gen)
+    const report = await compute(options, gen, catalogMaxLength)
     if (!hasFilter && gen === cacheGeneration) {
-      reportCache = { stamp, at: Date.now(), gen, scope: reportScope, report }
+      reportCache = { stamp, at: Date.now(), gen, scope: reportScope, catalogMaxLength, report }
     }
     return report
   }
 
-  async function compute(options: { skill?: string; sinceMs?: number; scope?: unknown }, gen = cacheGeneration) {
+  async function compute(
+    options: { skill?: string; sinceMs?: number; scope?: unknown },
+    gen = cacheGeneration,
+    catalogMaxLength: number = DEFAULT_CATALOG_DESCRIPTION_MAX_LENGTH,
+  ) {
     const allRecords = await store.readAll()
     const sinceMs = typeof options.sinceMs === 'number' && Number.isFinite(options.sinceMs) ? options.sinceMs : null
     const scope = options.scope
@@ -1046,7 +1154,7 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
       const cacheReadWeight = config.cacheReadWeight ?? 0
       const tokenBudgetPerLoad = config.tokenBudgetPerLoad ?? 20000
       const stats = aggregate(group.samples, { cacheReadWeight })
-      const sp = await resolveStatic(group.skill, records, scope)
+      const sp = await resolveStatic(group.skill, records, scope, catalogMaxLength)
       // The point estimate and every bootstrap draw must use the same scoring
       // options, or the interval can exclude the score it belongs to.
       const scoreSamples = (samples: FoldedSample[], overrideStatic?: StaticQuality | null) =>
@@ -1137,9 +1245,8 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
       const byModel = new Map<string, FoldedSample[]>()
       for (const sample of group.samples) {
         const m = sample.window?.model
-        if (!m || (!m.provider && !m.model)) continue
-        const key = [m.provider, m.model].filter((x) => typeof x === 'string' && x).join('/')
-        if (!key) continue
+        if (!m) continue
+        const key = [m.provider, m.model].filter((x) => typeof x === 'string' && x).join('/') || 'unknown'
         const bucket = byModel.get(key) ?? []
         bucket.push(sample)
         byModel.set(key, bucket)
@@ -1157,8 +1264,7 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
             tokensPerLoad: mStats.tokensPerLoad,
           }
         })
-        .sort((a, b) => b.loads - a.loads)
-        .slice(0, 8)
+        .sort((a, b) => b.loads - a.loads || a.model.localeCompare(b.model))
       entries.push({
         skill: group.skill,
         modelMix,
@@ -1207,7 +1313,9 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
       }
     }
     visibleSteps.sort((a, b) => (a.at ?? 0) - (b.at ?? 0))
-    const catalog = options.skill ? emptyCatalogAudit() : await buildCatalogAudit(activeNames, gen, scope)
+    const catalog = options.skill
+      ? emptyCatalogAudit()
+      : await buildCatalogAudit(activeNames, gen, scope, catalogMaxLength)
     const report = {
       generatedAt: new Date().toISOString(),
       dataDir: store.dir,

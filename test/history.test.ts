@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { buildHistory, buildImpact, renderHistoryMarkdown, renderImpactMarkdown } from '../src/lib/history.ts'
-import { mcpServers, runsOf } from '../src/lib/runs.ts'
+import { mcpServers, runsOf, turnLoads } from '../src/lib/runs.ts'
 import type { StoredRecord } from '../src/lib/types.ts'
 
 const now = 1_700_000_000_000
@@ -300,4 +300,111 @@ test('history orders loads chronologically before comparing halves', () => {
     [0, 1, 2, 3].map((index) => chronological[index * 2].at),
     'loads are returned in chronological order',
   )
+})
+
+test('runsOf bootstrap coerces numeric string window fields instead of concatenating', () => {
+  const numeric: StoredRecord[] = [
+    { t: 'skill', at: 1, sessionId: 's', skill: 'a', callId: 'c1', windowId: 'w1', ok: true },
+    {
+      t: 'window',
+      at: 2,
+      windowId: 'w1',
+      sessionId: 's',
+      skill: 'a',
+      toolCalls: 5,
+      errors: 0,
+      errorNames: [],
+      corrections: [],
+      otherSkills: [],
+      turnEnded: true,
+      truncated: false,
+      closeReason: 'user-turn',
+    },
+    {
+      t: 'window',
+      at: 3,
+      windowId: 'w2',
+      sessionId: 's',
+      skill: 'a',
+      toolCalls: 5,
+      errors: 0,
+      errorNames: [],
+      corrections: [],
+      otherSkills: [],
+      turnEnded: true,
+      truncated: false,
+      closeReason: 'user-turn',
+    },
+  ]
+  const strings: StoredRecord[] = numeric.map((record) =>
+    record.t === 'window' ? { ...record, toolCalls: String(record.toolCalls) as unknown as number } : record,
+  )
+  const map = new Map([['a', 80]])
+  const thresholds = { excellent: 90, good: 80, pass: 70 }
+  const expected = runsOf(numeric, map, thresholds, 3, 30)[0]?.score?.ci
+  const actual = runsOf(strings, map, thresholds, 3, 30)[0]?.score?.ci
+  assert.deepEqual(actual, expected)
+})
+
+test('turnLoads excludes loads before a reset marker', () => {
+  const records: StoredRecord[] = [
+    { t: 'skill', at: 1, sessionId: 's', skill: 'a', callId: 'c1', ok: true, turn: 9 },
+    { t: 'reset', at: 2, skill: 'a' },
+    { t: 'skill', at: 3, sessionId: 's', skill: 'a', callId: 'c2', ok: true, turn: 10 },
+    { t: 'skill', at: 4, sessionId: 's', skill: 'b', callId: 'c3', ok: true, turn: 11 },
+  ]
+  const loads = turnLoads(records)
+  assert.deepEqual(
+    loads.map((entry) => entry.turn).sort((a, b) => a - b),
+    [10, 11],
+  )
+})
+
+test('impact ignores rejected review edits', () => {
+  const base = records([
+    { calls: 2, errors: 1 },
+    { calls: 2, errors: 1 },
+    { calls: 2, errors: 0 },
+    { calls: 2, errors: 0 },
+  ])
+  base.push({
+    t: 'edit',
+    at: now + 1_500,
+    skill: 'pdf-tools',
+    verdict: 'accept',
+    dimension: 'reliability',
+    hypothesis: 'accepted change',
+  })
+  base.push({
+    t: 'edit',
+    at: now + 10_000,
+    skill: 'pdf-tools',
+    verdict: 'reject',
+    dimension: 'static',
+    hypothesis: 'rejected change',
+  })
+  const impact = buildImpact(base, 'pdf-tools')
+  assert.equal(impact.edits, 1)
+  assert.equal(impact.comparisons.length, 1)
+  assert.equal(impact.comparisons[0].screened, 'accept')
+  assert.equal(impact.comparisons[0].dimension, 'reliability')
+  assert.doesNotMatch(renderImpactMarkdown(impact), /rejected change/)
+
+  const onlyRejected = records([
+    { calls: 2, errors: 1 },
+    { calls: 2, errors: 1 },
+    { calls: 2, errors: 0 },
+    { calls: 2, errors: 0 },
+  ])
+  onlyRejected.push({
+    t: 'edit',
+    at: now + 1_500,
+    skill: 'pdf-tools',
+    verdict: 'reject',
+    dimension: 'static',
+  })
+  const rejected = buildImpact(onlyRejected, 'pdf-tools')
+  assert.equal(rejected.edits, 0)
+  assert.equal(rejected.comparisons.length, 0)
+  assert.match(renderImpactMarkdown(rejected), /Use skill_eval_review/)
 })

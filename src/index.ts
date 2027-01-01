@@ -18,7 +18,7 @@
  */
 import path from 'node:path'
 import z from '@deepseek-ai/schemastery'
-import { createAnalyzer } from './lib/report.ts'
+import { catalogDescriptionMaxLengthOf, createAnalyzer } from './lib/report.ts'
 import { DEFAULT_THRESHOLDS, DEFAULT_WEIGHTS_PERCENT } from './lib/score.ts'
 import { createRecorder } from './lib/recorder.ts'
 import type { ResolveSkill } from './lib/recorder.ts'
@@ -314,7 +314,7 @@ export function apply(ctx: Host, config: PluginConfig): void {
   // fails validation is dropped from the config, so it must not be reported as
   // saved (nor silently disappear without a warning).
   const refreshSettingsDiagnostics = () => {
-    const normalized = normalizeSettings(settingsDir ? loadSettingsSync(settingsDir) : {})
+    const normalized = normalizeSettings(settingsDir ? loadSettingsSync(settingsDir) : {}, cfg)
     DIAGNOSTICS.settings = normalized.values
     DIAGNOSTICS.settingsErrors = normalized.errors
     return normalized
@@ -398,10 +398,14 @@ export function apply(ctx: Host, config: PluginConfig): void {
     log(ctx, 'warn', `skill-eval store write failed: ${message}`)
   }
 
-  const recorder = createRecorder(ctx, cfg, {
-    store: analyzer.store,
-    resolveSkill: makeResolveSkill(ctx),
-  })
+  const recorder = createRecorder(
+    ctx,
+    { ...cfg, catalogDescriptionMaxLength: catalogDescriptionMaxLengthOf(ctx) },
+    {
+      store: analyzer.store,
+      resolveSkill: makeResolveSkill(ctx),
+    },
+  )
 
   ctx.effect(
     () => () => {
@@ -655,7 +659,7 @@ export function apply(ctx: Host, config: PluginConfig): void {
           }
           const body = await readBody(req)
           const submitted = parseFormSettings(body)
-          const { values, errors } = normalizeSettings(submitted)
+          const { values, errors } = normalizeSettings(submitted, cfg)
           const weightError = effectiveWeightError(values, (cfg.weights ?? {}) as Record<string, unknown>)
           if (weightError) errors.push(weightError)
           if (errors.length > 0) {
@@ -707,7 +711,7 @@ export function apply(ctx: Host, config: PluginConfig): void {
             return
           }
           const body = await readJsonBody(req)
-          const { values, errors } = normalizeSettings(body)
+          const { values, errors } = normalizeSettings(body, cfg)
           const weightError = effectiveWeightError(values, (cfg.weights ?? {}) as Record<string, unknown>)
           if (weightError) errors.push(weightError)
           if (errors.length > 0) {

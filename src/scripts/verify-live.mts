@@ -19,7 +19,7 @@ import {
   resolveBaseUrl,
   sanitizeErrorText,
 } from './lib.mts'
-import { UNREACHABLE_HINT } from '../lib/accept.ts'
+import { UNREACHABLE_HINT, snapshotFreshnessProblem, snapshotGenerationProblem } from '../lib/accept.ts'
 import type { Json } from '../lib/types.ts'
 
 const manifest = await readPackageManifest()
@@ -182,22 +182,45 @@ try {
 if (settingsValues && settingsValues.reportOnTurnEnd === false) {
   add('latest-snapshot', true, 'snapshots disabled (reportOnTurnEnd=false)', { skipped: true })
 } else {
+  const snapshotPath = path.join(report?.dataDir ?? '/nonexistent', 'reports', 'latest.json')
+  let raw: string | null = null
+  let readError: unknown = null
   try {
-    const snapshot = JSON.parse(
-      await readFile(path.join(report?.dataDir ?? '/nonexistent', 'reports', 'latest.json'), 'utf8'),
-    )
-    add(
-      'latest-snapshot',
-      true,
-      `${report?.dataDir}/reports/latest.json: ${(snapshot.skills ?? []).length} skill(s), ${(snapshot.runs ?? []).length} run(s)`,
-    )
+    raw = await readFile(snapshotPath, 'utf8')
   } catch (error) {
+    readError = error
+  }
+  if (raw === null) {
+    const missingFile = Boolean(
+      readError && typeof readError === 'object' && (readError as NodeJS.ErrnoException).code === 'ENOENT',
+    )
     const skills = Array.isArray(report?.skills) ? report.skills : []
     const invocations = Number(report?.totals?.invocations ?? 0)
-    if (skills.length === 0 && invocations === 0) {
+    if (missingFile && skills.length === 0 && invocations === 0) {
       add('latest-snapshot', true, 'no snapshot yet — load a skill and re-run', { skipped: true })
     } else {
-      add('latest-snapshot', false, errorDetail(error))
+      add('latest-snapshot', false, missingFile ? `${snapshotPath} missing` : errorDetail(readError))
+    }
+  } else {
+    try {
+      const snapshot = JSON.parse(raw)
+      const generation = snapshotGenerationProblem(snapshot)
+      if (generation) {
+        add('latest-snapshot', false, `${snapshotPath}: ${generation}`)
+      } else {
+        const freshness = snapshotFreshnessProblem(snapshot, report)
+        if (freshness) {
+          add('latest-snapshot', false, `${snapshotPath}: ${freshness}`)
+        } else {
+          add(
+            'latest-snapshot',
+            true,
+            `${snapshotPath}: ${(snapshot.skills ?? []).length} skill(s), ${(snapshot.runs ?? []).length} run(s)`,
+          )
+        }
+      }
+    } catch (error) {
+      add('latest-snapshot', false, `${snapshotPath}: ${errorDetail(error)}`)
     }
   }
 }

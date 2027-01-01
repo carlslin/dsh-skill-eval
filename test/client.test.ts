@@ -9,6 +9,7 @@ import { createRoot } from 'react-dom/client'
 import { act } from 'react-dom/test-utils'
 import { createHost } from './helpers.ts'
 import type { Fake, Fn } from './helpers.ts'
+import { SETTINGS_FIELDS } from '../src/lib/settings.ts'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const CLIENT_FILE = path.join(HERE, '..', 'client.js')
@@ -25,7 +26,10 @@ after(() => {
 
 /** Fake timers that compress long delays so polling is testable. */
 const fastTimeout = (fn: Fn, delay = 0, ...rest: unknown[]) => {
-  const id = setTimeout(fn, Math.min(delay || 0, 5), ...rest)
+  // Preserve long production timers (e.g. the 15s report-fetch timeout unless a
+  // test opts into a short override) so deferred-fetch tests don't race it.
+  const wait = delay >= 10_000 ? delay : Math.min(delay || 0, 5)
+  const id = setTimeout(fn, wait, ...rest)
   liveTimers.add(id)
   setTimeout(() => liveTimers.delete(id), 1000).unref?.()
   return id
@@ -46,6 +50,19 @@ async function waitFor(predicate: () => boolean, timeoutMs = 1500) {
   return predicate()
 }
 
+/** Invoke a React element's onClick even while its rendered disabled attribute is set (concurrency races). */
+async function triggerReactClick(element: Element) {
+  const key = Object.getOwnPropertyNames(element).find((name) => name.startsWith('__reactProps$'))
+  assert.ok(key, 'React props are attached to the DOM node')
+  const props = (element as Fake)[key] as { onClick?: () => unknown }
+  assert.equal(typeof props.onClick, 'function')
+  await act(async () => {
+    // Fire the handler without awaiting its pending save promise.
+    props.onClick?.()
+    await Promise.resolve()
+  })
+}
+
 const SETTINGS_FIXTURE = {
   fields: [
     { key: 'weights.static', label: 'weight: static', type: 'number', min: 0, max: 1, step: 0.05, value: 0.3 },
@@ -53,6 +70,40 @@ const SETTINGS_FIXTURE = {
     { key: 'adviceNoiseFloor', label: 'advice noise floor', type: 'boolean', value: true },
   ],
   values: { 'weights.static': 0.3, minSamples: 3, adviceNoiseFloor: true },
+}
+
+const ALL_SETTINGS_DEFAULTS: Record<string, unknown> = {
+  'weights.static': 30,
+  'weights.reliability': 25,
+  'weights.effectiveness': 30,
+  'weights.efficiency': 15,
+  'thresholds.excellent': 90,
+  'thresholds.good': 80,
+  'thresholds.pass': 70,
+  minSamples: 3,
+  windowToolCalls: 12,
+  windowTtlMs: 1_800_000,
+  maxAdvice: 3,
+  ciResamples: 200,
+  tokenBudgetPerLoad: 20_000,
+  cacheReadWeight: 0,
+  pruneMinLoads: 12,
+  pruneMaxScore: 60,
+  editBudgetMax: 4,
+  editBudgetMin: 1,
+  editBudgetHorizon: 6,
+  noveltyWindow: 2,
+  mcpErrorRatePercent: 20,
+  mcpToolErrorRatePercent: 30,
+  mcpP95Ms: 3000,
+  mcpToolP95Ms: 5000,
+  adviceNoiseFloor: true,
+  redactCorrections: false,
+  countTokens: true,
+  promptHint: true,
+  reportOnTurnEnd: true,
+  turnReports: true,
+  turnReportsKeep: 50,
 }
 
 const jsonResponse = (body: unknown, status = 200) => ({
@@ -404,6 +455,7 @@ async function mountClient(options: Fake = {}, overrides: Fake = {}) {
 
   let descriptor: Fake = null
   ;(window as Fake).__SEV_ENABLE_POPUP__ = options.popup === true
+  ;(window as Fake).__SEV_FETCH_TIMEOUT_MS__ = options.fetchTimeoutMs
   ;(window as Fake).__ModuleLoader__ = {
     load(definition: Fake) {
       descriptor = definition
@@ -2432,13 +2484,15 @@ test('P1-4 & P2-06 UI: failed catalog scan, both security counts, omitted note, 
   )
 })
 
-test('a range switch during an in-flight report refresh queues the current range URL', async () => {
-  const pending: Array<() => void> = []
+test('a range switch during an in-flight report refresh aborts it and fetches the current range', async () => {
+  const pending: Array<{ resolve: () => void; signal?: AbortSignal }> = []
   const { window, registrations, fetched, React } = await mountClient({
-    fetch: (url: string) => {
+    fetch: (url: string, init?: RequestInit) => {
       if (url.includes('/settings')) return Promise.resolve(jsonResponse(SETTINGS_FIXTURE))
-      return new Promise((resolve) => {
-        pending.push(() => resolve(jsonResponse(REPORT)))
+      return new Promise((resolve, reject) => {
+        const signal = init?.signal ?? undefined
+        pending.push({ resolve: () => resolve(jsonResponse(REPORT)), signal })
+        signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })))
       })
     },
   })
@@ -2453,17 +2507,14 @@ test('a range switch during an in-flight report refresh queues the current range
   await act(async () => {
     seven.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
   })
-  assert.equal(pending.length, 1, 'the second request must wait for the in-flight one')
-  await act(async () => {
-    pending[0]()
-  })
-  assert.ok(await waitFor(() => pending.length === 2, 500), 'queued refresh starts after the first settles')
+  assert.ok(await waitFor(() => pending.length === 2, 500), 'new range request starts immediately')
+  assert.equal(pending[0].signal?.aborted, true, 'the superseded request must be aborted')
   assert.ok(
     fetched.some((url) => url.includes('/skill-eval/data') && url.includes('sinceDays=7')),
-    'queued refresh must carry the current range: ' + fetched.join(','),
+    'new request must carry the current range: ' + fetched.join(','),
   )
   await act(async () => {
-    pending[1]()
+    pending[1].resolve()
     await new Promise((resolve) => setTimeout(resolve, 10))
   })
   await act(async () => {
@@ -2471,8 +2522,8 @@ test('a range switch during an in-flight report refresh queues the current range
   })
 })
 
-test('a settings save during an in-flight report fetch queues a post-save refresh', async () => {
-  const pending: Array<() => void> = []
+test('a settings save during an in-flight report fetch aborts it and refreshes immediately', async () => {
+  const pending: Array<{ resolve: () => void; signal?: AbortSignal }> = []
   const { window, registrations, fetched, React } = await mountClient({
     fetch: (url: string, init?: RequestInit, method?: string) => {
       if (url.includes('/settings')) {
@@ -2484,8 +2535,10 @@ test('a settings save during an in-flight report fetch queues a post-save refres
         }
         return Promise.resolve(jsonResponse(SETTINGS_FIXTURE))
       }
-      return new Promise((resolve) => {
-        pending.push(() => resolve(jsonResponse(REPORT)))
+      return new Promise((resolve, reject) => {
+        const signal = init?.signal ?? undefined
+        pending.push({ resolve: () => resolve(jsonResponse(REPORT)), signal })
+        signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })))
       })
     },
   })
@@ -2514,17 +2567,14 @@ test('a settings save during an in-flight report fetch queues a post-save refres
     save.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
   })
   assert.ok(await waitFor(() => /已保存/.test(cfgHost.textContent || ''), 500), 'settings POST completed')
-  assert.equal(pending.length, 1, 'no parallel report request')
-  await act(async () => {
-    pending[0]()
-  })
-  assert.ok(await waitFor(() => pending.length === 2, 500), 'post-save refresh starts after the first settles')
+  assert.ok(await waitFor(() => pending.length === 2, 500), 'post-save refresh starts immediately')
+  assert.equal(pending[0].signal?.aborted, true, 'the pre-save request must be aborted')
   assert.ok(
     fetched.some((url) => url.includes('/settings')),
     'settings POST was sent',
   )
   await act(async () => {
-    pending[1]()
+    pending[1].resolve()
     await new Promise((resolve) => setTimeout(resolve, 10))
   })
   await act(async () => {
@@ -2718,5 +2768,473 @@ test('native settings open-in-browser uses the custom dashboardPath hint from th
   assert.equal(opened[0][0], 'http://127.0.0.1:50403/skill-metrics/board/9.9.9/config')
   await act(async () => {
     root.unmount()
+  })
+})
+
+test('catalog audit bar surfaces complete, discovery, audit and partial state in summary and expanded view', async () => {
+  const partialCatalog = {
+    totalSkills: 5,
+    activeSkills: 1,
+    unusedSkills: 4,
+    complete: false,
+    discoveryComplete: false,
+    auditComplete: false,
+    omittedCount: 2,
+    scanStatus: 'partial',
+    estimatedCatalogTokensPerTurn: 420,
+    unusedCatalogTokensPerTurn: 310,
+    unused: [
+      {
+        skill: 'zombie-skill',
+        source: 'user-dsh',
+        path: '/skills/zombie-skill/SKILL.md',
+        catalogTokens: 120,
+        catalogChars: 320,
+        catalogTruncated: false,
+        modelInvocable: true,
+        staticScore: 55,
+        failedChecks: [{ id: 'trigger', fraction: 0 }],
+        security: { critical: 0, warning: 1, info: 0 },
+        scanStatus: 'findings',
+        description: 'Unused long description',
+      },
+    ],
+  }
+  const render = async (report: Fake, locale: string) => {
+    const mounted = await mountClient({ report, locale })
+    const Panel = mounted.registrations.find((item) => item.registration.name === 'main').Component
+    const { host, root } = createHost(mounted.window, { height: '800px' })
+    await act(async () => {
+      root.render(mounted.React.createElement(Panel))
+    })
+    assert.ok(await waitFor(() => Boolean(host.querySelector('.sev-catalog-bar')), 500), 'catalog bar renders')
+    return { ...mounted, host, root }
+  }
+  const zhPartial = await render({ ...REPORT, catalog: partialCatalog }, 'zh')
+  {
+    const bar = zhPartial.host.querySelector('.sev-catalog-bar') as HTMLElement
+    const summary = bar.textContent || ''
+    assert.match(summary, /审计不完整/)
+    assert.match(summary, /目录发现不完整/)
+    assert.match(summary, /静态审计不完整/)
+    const toggle = bar.querySelector('.sev-catalog-head .sev-chip') as HTMLElement | null
+    assert.ok(toggle)
+    await act(async () => {
+      toggle.dispatchEvent(new zhPartial.window.MouseEvent('click', { bubbles: true }))
+    })
+    const expanded = bar.textContent || ''
+    assert.match(expanded, /目录发现[:：].*不完整/)
+    assert.match(expanded, /静态审计[:：].*不完整/)
+    assert.match(expanded, /扫描状态[:：].*部分/)
+    await act(async () => {
+      zhPartial.root.unmount()
+    })
+  }
+  const enPartial = await render({ ...REPORT, catalog: partialCatalog }, 'en')
+  {
+    const bar = enPartial.host.querySelector('.sev-catalog-bar') as HTMLElement
+    const summary = bar.textContent || ''
+    assert.match(summary, /audit incomplete/)
+    assert.match(summary, /catalog discovery incomplete/)
+    assert.match(summary, /static audit incomplete/)
+    const toggle = bar.querySelector('.sev-catalog-head .sev-chip') as HTMLElement | null
+    assert.ok(toggle)
+    await act(async () => {
+      toggle.dispatchEvent(new enPartial.window.MouseEvent('click', { bubbles: true }))
+    })
+    const expanded = bar.textContent || ''
+    assert.match(expanded, /catalog discovery:\s*incomplete/)
+    assert.match(expanded, /static audit:\s*incomplete/)
+    assert.match(expanded, /scan status:\s*partial/)
+    await act(async () => {
+      enPartial.root.unmount()
+    })
+  }
+  const complete = await render(
+    {
+      ...REPORT,
+      catalog: {
+        ...partialCatalog,
+        complete: true,
+        discoveryComplete: true,
+        auditComplete: true,
+        scanStatus: 'passed',
+      },
+    },
+    'zh',
+  )
+  {
+    const bar = complete.host.querySelector('.sev-catalog-bar') as HTMLElement
+    assert.match(bar.textContent || '', /审计完整/)
+    const toggle = bar.querySelector('.sev-catalog-head .sev-chip') as HTMLElement | null
+    assert.ok(toggle)
+    await act(async () => {
+      toggle.dispatchEvent(new complete.window.MouseEvent('click', { bubbles: true }))
+    })
+    const expanded = bar.textContent || ''
+    assert.match(expanded, /目录发现[:：].*完整/)
+    assert.match(expanded, /静态审计[:：].*完整/)
+    assert.match(expanded, /扫描状态[:：].*通过/)
+    await act(async () => {
+      complete.root.unmount()
+    })
+  }
+})
+
+test('Reset defaults restores every shipped settings field, not just the named preset subset', async () => {
+  assert.deepEqual(
+    Object.keys(ALL_SETTINGS_DEFAULTS).sort(),
+    SETTINGS_FIELDS.map((field) => field.key).sort(),
+    'test fixture must cover every shipped setting',
+  )
+  const modifiedValues = Object.fromEntries(
+    SETTINGS_FIELDS.map((field) => [
+      field.key,
+      field.type === 'boolean' ? !ALL_SETTINGS_DEFAULTS[field.key] : Number(ALL_SETTINGS_DEFAULTS[field.key]) + 1,
+    ]),
+  )
+  const settings = {
+    fields: SETTINGS_FIELDS.map((field) => ({ ...field, value: modifiedValues[field.key] })),
+    values: modifiedValues,
+  }
+  let posted: Record<string, unknown> | null = null
+  const { window, registrations, React } = await mountClient({
+    settings,
+    fetch: (url: string, init?: RequestInit, method?: string) => {
+      if (url.includes('/settings')) {
+        if (method === 'POST') {
+          posted = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+          return Promise.resolve(jsonResponse({ saved: true, errors: [], values: posted }))
+        }
+        return Promise.resolve(jsonResponse(settings))
+      }
+      return Promise.resolve(jsonResponse(REPORT))
+    },
+  })
+  const Config = registrations.find((item) => item.registration.name === 'plugins.bundle.config').Component
+  const { host, root } = createHost(window, { height: '800px' })
+  await act(async () => {
+    root.render(React.createElement(Config, { view: 'page' }))
+  })
+  assert.ok(await waitFor(() => Boolean(host.querySelector('.sev-presets')), 500), 'settings loaded')
+  const reset = [...host.querySelectorAll('button')].find((node) =>
+    /恢复默认|Reset defaults/.test(node.textContent || ''),
+  )
+  assert.ok(reset, 'reset defaults button exists')
+  await act(async () => {
+    reset.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  })
+  const save = [...host.querySelectorAll('button')].find((node) => /保存|Save/.test(node.textContent || ''))
+  assert.ok(save, 'save button exists')
+  await act(async () => {
+    save.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  })
+  assert.ok(await waitFor(() => posted !== null, 500), 'save posted the reset values')
+  assert.deepEqual(posted, ALL_SETTINGS_DEFAULTS)
+  await act(async () => {
+    root.unmount()
+  })
+})
+
+test('a hung report fetch times out with a retryable error and unlocks Refresh', async () => {
+  let aborted = false
+  let calls = 0
+  const { window, registrations, React } = await mountClient({
+    fetchTimeoutMs: 50,
+    fetch: (url: string, init?: RequestInit) => {
+      if (url.includes('/settings')) return Promise.resolve(jsonResponse(SETTINGS_FIXTURE))
+      calls += 1
+      if (calls === 1) {
+        return new Promise((resolve, reject) => {
+          const signal = init?.signal
+          if (!signal) return
+          const fail = () => {
+            aborted = true
+            reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+          }
+          if (signal.aborted) fail()
+          else signal.addEventListener('abort', fail)
+        })
+      }
+      return Promise.resolve(jsonResponse(REPORT))
+    },
+  })
+  const Panel = registrations.find((item) => item.registration.name === 'main').Component
+  const { host, root } = createHost(window, { height: '800px' })
+  await act(async () => {
+    root.render(React.createElement(Panel))
+  })
+  assert.ok(await waitFor(() => /读取超时|timed out/.test(host.textContent || ''), 800), 'timeout error shown')
+  assert.equal(aborted, true, 'the timed-out fetch was aborted')
+  const refresh = [...host.querySelectorAll('.sev-head-actions .sev-btn')].find((node) =>
+    /刷新|Refresh/.test(node.textContent || ''),
+  )
+  assert.ok(refresh, 'refresh button exists')
+  assert.equal((refresh as HTMLButtonElement).disabled, false, 'timeout must unlock refresh')
+  await act(async () => {
+    refresh.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  })
+  assert.ok(await waitFor(() => Boolean(host.querySelector('.sev-card-list .sev-card')), 800), 'refresh retries')
+  assert.equal(/读取超时|timed out/.test(host.textContent || ''), false)
+  await act(async () => {
+    root.unmount()
+  })
+})
+
+test('unmounting the board aborts an in-flight report fetch and unlocks the next mount', async () => {
+  let calls = 0
+  let firstSignal: AbortSignal | undefined
+  let aborted = false
+  const { window, registrations, React } = await mountClient({
+    fetch: (url: string, init?: RequestInit) => {
+      if (url.includes('/settings')) return Promise.resolve(jsonResponse(SETTINGS_FIXTURE))
+      calls += 1
+      if (calls === 1) {
+        firstSignal = init?.signal ?? undefined
+        return new Promise((resolve, reject) => {
+          if (!firstSignal) return
+          firstSignal.addEventListener('abort', () => {
+            aborted = true
+            reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+          })
+        })
+      }
+      return Promise.resolve(jsonResponse(REPORT))
+    },
+  })
+  const Panel = registrations.find((item) => item.registration.name === 'main').Component
+  const first = createHost(window, { height: '800px' })
+  await act(async () => {
+    first.root.render(React.createElement(Panel))
+  })
+  assert.ok(await waitFor(() => Boolean(firstSignal), 500), 'report fetch received an AbortSignal')
+  await act(async () => {
+    first.root.unmount()
+  })
+  assert.equal(firstSignal?.aborted, true, 'unmount must abort the in-flight fetch')
+  assert.equal(aborted, true)
+  const second = createHost(window, { height: '800px' })
+  await act(async () => {
+    second.root.render(React.createElement(Panel))
+  })
+  assert.ok(await waitFor(() => Boolean(second.host.querySelector('.sev-card-list .sev-card')), 800), 'remount fetches')
+  assert.ok(calls >= 2, 'the timed-out/unmounted load flag does not lock future loads')
+  await act(async () => {
+    second.root.unmount()
+  })
+})
+
+test('the turn strip fetches an all-time report when the board is filtered to 7d', async () => {
+  const ranged = { ...REPORT, generatedAt: '2026-11-15T10:00:00.000Z', turnLoads: [] }
+  const fetchLog: string[] = []
+  const { window, registrations, React } = await mountClient({
+    fetch: (url: string) => {
+      if (url.includes('/settings')) return Promise.resolve(jsonResponse(SETTINGS_FIXTURE))
+      fetchLog.push(url)
+      return Promise.resolve(jsonResponse(url.includes('sinceDays=') ? ranged : REPORT))
+    },
+  })
+  const Panel = registrations.find((item) => item.registration.name === 'main').Component
+  const TurnCard = registrations.find((item) => item.registration.name === 'conversation.chat.turnTail').Component
+  const panel = createHost(window, { height: '800px' })
+  await act(async () => {
+    panel.root.render(React.createElement(Panel))
+  })
+  assert.ok(await waitFor(() => Boolean(panel.host.querySelector('.sev-card')), 500), 'board loaded')
+  await act(async () => {
+    const seven = [...panel.host.querySelectorAll('.sev-filterbar .sev-chip')].find(
+      (node) => node.textContent === '7 天',
+    )
+    assert.ok(seven)
+    seven.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  })
+  assert.ok(await waitFor(() => fetchLog.some((url) => url.includes('sinceDays=7')), 500), '7d board fetch happened')
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  })
+  fetchLog.length = 0
+  const turnHost = createHost(window)
+  await act(async () => {
+    turnHost.root.render(
+      React.createElement(TurnCard, {
+        sessionId: 'session-abc',
+        turn: { turn: 2, status: 'closed' },
+        useChat: (selector: Fake) => selector({ nodes: new Map() }),
+      }),
+    )
+  })
+  assert.ok(
+    await waitFor(() => /pdf-tools/.test(turnHost.host.textContent || ''), 800),
+    'historical turn strip renders',
+  )
+  assert.ok(
+    fetchLog.some((url) => url.includes('/skill-eval/data') && !url.includes('sinceDays=')),
+    'turn report fetch must be all-time: ' + fetchLog.join(','),
+  )
+  await act(async () => {
+    turnHost.root.unmount()
+    panel.root.unmount()
+  })
+})
+
+test('a slower older settings save cannot overwrite newer saved values', async () => {
+  const settings = {
+    fields: [{ key: 'minSamples', label: 'min samples', type: 'number', min: 1, max: 100, step: 1, value: 3 }],
+    values: { minSamples: 3 },
+  }
+  const posts: Array<{ body: Record<string, unknown>; resolve: (values: Record<string, unknown>) => void }> = []
+  const { window, registrations, React } = await mountClient({
+    fetch: (url: string, init?: RequestInit, method?: string) => {
+      if (url.includes('/settings')) {
+        if (method === 'POST') {
+          const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+          return new Promise((resolve) => {
+            posts.push({ body, resolve: (values) => resolve(jsonResponse({ saved: true, errors: [], values })) })
+          })
+        }
+        return Promise.resolve(jsonResponse(settings))
+      }
+      return Promise.resolve(jsonResponse(REPORT))
+    },
+  })
+  const Config = registrations.find((item) => item.registration.name === 'plugins.bundle.config').Component
+  const first = createHost(window, { height: '800px' })
+  const second = createHost(window, { height: '800px' })
+  await act(async () => {
+    first.root.render(React.createElement(Config, { view: 'page' }))
+    second.root.render(React.createElement(Config, { view: 'page' }))
+  })
+  assert.ok(
+    await waitFor(
+      () => Boolean(first.host.querySelector('.sev-presets')) && Boolean(second.host.querySelector('.sev-presets')),
+      500,
+    ),
+  )
+  await act(async () => {
+    const firstPreset = [...first.host.querySelectorAll('.sev-presets .sev-chip')].find((node) =>
+      (node.textContent || '').includes('默认稳健'),
+    )
+    const secondPreset = [...second.host.querySelectorAll('.sev-presets .sev-chip')].find((node) =>
+      (node.textContent || '').includes('快速迭代'),
+    )
+    assert.ok(firstPreset)
+    assert.ok(secondPreset)
+    firstPreset.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    secondPreset.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  })
+  const saveOf = (target: typeof first) =>
+    [...target.host.querySelectorAll('button')].find((node) =>
+      /保存|Save/.test(node.textContent || ''),
+    ) as HTMLButtonElement
+  await act(async () => {
+    saveOf(first).dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  })
+  assert.ok(await waitFor(() => posts.length === 1, 500), 'first save started')
+  assert.equal(posts[0].body.minSamples, 3)
+  await triggerReactClick(saveOf(second))
+  assert.ok(await waitFor(() => posts.length === 2, 500), 'second concurrent save started')
+  assert.equal(posts[1].body.minSamples, 2)
+  await act(async () => {
+    posts[1].resolve({ minSamples: 7 })
+  })
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  })
+  assert.equal((second.host.querySelector('input[aria-label="min samples"]') as HTMLInputElement).value, '7')
+  await act(async () => {
+    posts[0].resolve({ minSamples: 4 })
+  })
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  })
+  assert.equal(
+    (second.host.querySelector('input[aria-label="min samples"]') as HTMLInputElement).value,
+    '7',
+    'the slower older response must not overwrite the newer values',
+  )
+  assert.match(second.host.textContent || '', /已保存/)
+  await act(async () => {
+    second.root.unmount()
+    first.root.unmount()
+  })
+})
+
+test('a slower older settings save cannot clear saving while a newer save is pending', async () => {
+  const settings = {
+    fields: [{ key: 'minSamples', label: 'min samples', type: 'number', min: 1, max: 100, step: 1, value: 3 }],
+    values: { minSamples: 3 },
+  }
+  const posts: Array<{ body: Record<string, unknown>; resolve: (values: Record<string, unknown>) => void }> = []
+  const { window, registrations, React } = await mountClient({
+    fetch: (url: string, init?: RequestInit, method?: string) => {
+      if (url.includes('/settings')) {
+        if (method === 'POST') {
+          const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+          return new Promise((resolve) => {
+            posts.push({ body, resolve: (values) => resolve(jsonResponse({ saved: true, errors: [], values })) })
+          })
+        }
+        return Promise.resolve(jsonResponse(settings))
+      }
+      return Promise.resolve(jsonResponse(REPORT))
+    },
+  })
+  const Config = registrations.find((item) => item.registration.name === 'plugins.bundle.config').Component
+  const first = createHost(window, { height: '800px' })
+  const second = createHost(window, { height: '800px' })
+  await act(async () => {
+    first.root.render(React.createElement(Config, { view: 'page' }))
+    second.root.render(React.createElement(Config, { view: 'page' }))
+  })
+  assert.ok(
+    await waitFor(
+      () => Boolean(first.host.querySelector('.sev-presets')) && Boolean(second.host.querySelector('.sev-presets')),
+      500,
+    ),
+  )
+  await act(async () => {
+    const firstPreset = [...first.host.querySelectorAll('.sev-presets .sev-chip')].find((node) =>
+      (node.textContent || '').includes('默认稳健'),
+    )
+    const secondPreset = [...second.host.querySelectorAll('.sev-presets .sev-chip')].find((node) =>
+      (node.textContent || '').includes('快速迭代'),
+    )
+    assert.ok(firstPreset)
+    assert.ok(secondPreset)
+    firstPreset.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    secondPreset.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  })
+  const saveOf = (target: typeof first) =>
+    [...target.host.querySelectorAll('button')].find((node) =>
+      /保存|Save/.test(node.textContent || ''),
+    ) as HTMLButtonElement
+  await act(async () => {
+    saveOf(first).dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  })
+  assert.ok(await waitFor(() => posts.length === 1, 500), 'first save started')
+  await triggerReactClick(saveOf(second))
+  assert.ok(await waitFor(() => posts.length === 2, 500), 'second concurrent save started')
+  await act(async () => {
+    posts[0].resolve({ minSamples: 4 })
+  })
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  })
+  const pendingButton = [...second.host.querySelectorAll('button')].find((node) =>
+    /保存中/.test(node.textContent || ''),
+  )
+  assert.ok(pendingButton, 'saving must remain true while the newer save is pending')
+  assert.equal((pendingButton as HTMLButtonElement).disabled, true)
+  await act(async () => {
+    posts[1].resolve({ minSamples: 7 })
+  })
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  })
+  assert.equal((second.host.querySelector('input[aria-label="min samples"]') as HTMLInputElement).value, '7')
+  assert.match(second.host.textContent || '', /已保存/)
+  await act(async () => {
+    second.root.unmount()
+    first.root.unmount()
   })
 })

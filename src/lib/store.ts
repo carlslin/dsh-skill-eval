@@ -89,6 +89,27 @@ function errorCode(error: unknown): unknown {
   return error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined
 }
 
+interface StoreFileMeta {
+  ino: number
+  size: number
+  mtimeMs: number
+  ctimeMs: number
+}
+
+function fileMetaOf(info: {
+  ino: number | bigint
+  size: number | bigint
+  mtimeMs: number | bigint
+  ctimeMs: number | bigint
+}): StoreFileMeta {
+  return {
+    ino: Number(info.ino),
+    size: Number(info.size),
+    mtimeMs: Number(info.mtimeMs),
+    ctimeMs: Number(info.ctimeMs),
+  }
+}
+
 /**
  * Serialize file mutations across processes using an owner-token lockfile, a
  * heartbeat that keeps legitimately slow holders fresh, and a short-lived
@@ -298,6 +319,44 @@ export class EventStore {
   } | null
 
   /**
+   * Extend the cached parse after this store's own append while the file lock
+   * is still held. The metadata of the pre-append stat must match the cache
+   * exactly, and the post-append size must differ by exactly the appended
+   * bytes; otherwise the cache is left for readAll to validate/reparse.
+   */
+  private rememberOwnAppend(before: StoreFileMeta, after: StoreFileMeta, line: string): void {
+    const cache = this.cache
+    if (!cache) return
+    if (
+      cache.ino !== before.ino ||
+      cache.size !== before.size ||
+      cache.mtimeMs !== before.mtimeMs ||
+      cache.ctimeMs !== before.ctimeMs
+    ) {
+      return
+    }
+    if (after.ino !== before.ino) {
+      this.cache = null
+      return
+    }
+    if (after.size !== before.size + Buffer.byteLength(line + '\n', 'utf8')) {
+      this.cache = null
+      return
+    }
+    let record: StoredRecord
+    try {
+      record = JSON.parse(line) as StoredRecord
+    } catch {
+      this.cache = null
+      return
+    }
+    cache.records.push(record)
+    cache.size = after.size
+    cache.mtimeMs = after.mtimeMs
+    cache.ctimeMs = after.ctimeMs
+  }
+
+  /**
    * Bound the file outside the append lock so a slow multi-MB rewrite never
    * blocks the next append's critical section. Concurrent overflows coalesce
    * onto one rotation; the size is re-checked under the rotation lock, so a
@@ -377,17 +436,25 @@ export class EventStore {
         // runs after the append under its own coalesced lock (see below), so
         // a slow multi-MB rewrite never blocks the next append.
         await withFileLock(`${this.file}.lock`, async () => {
+          const captured: { before: StoreFileMeta | null; hadTrailingNewline: boolean } = {
+            before: null,
+            hadTrailingNewline: true,
+          }
           // A crash can leave a record without its trailing newline. Appending
           // on top of that fragment would glue two records into one unparseable
           // line and silently lose the new record too, so close the tail first.
           try {
             const info = await fs.stat(this.file)
+            captured.before = fileMetaOf(info)
             if (info.size > 0) {
               const handle = await fs.open(this.file, 'r')
               try {
                 const last = Buffer.alloc(1)
                 await handle.read(last, 0, 1, info.size - 1)
-                if (last[0] !== 0x0a) await fs.appendFile(this.file, '\n', { encoding: 'utf8', mode: 0o600 })
+                if (last[0] !== 0x0a) {
+                  captured.hadTrailingNewline = false
+                  await fs.appendFile(this.file, '\n', { encoding: 'utf8', mode: 0o600 })
+                }
               } finally {
                 await handle.close()
               }
@@ -396,6 +463,19 @@ export class EventStore {
             if (errorCode(error) !== 'ENOENT') throw error
           }
           await fs.appendFile(this.file, line + '\n', { encoding: 'utf8', mode: 0o600 })
+          const before = captured.before
+          if (!before) {
+            this.cache = null
+          } else if (!captured.hadTrailingNewline) {
+            this.cache = null
+          } else {
+            try {
+              const after = await fs.stat(this.file)
+              this.rememberOwnAppend(before, fileMetaOf(after), line)
+            } catch {
+              this.cache = null
+            }
+          }
         })
         const rotated = await this.coalescedRotate()
         // The record is already on disk; only clear a prior failure when
@@ -414,10 +494,11 @@ export class EventStore {
 
   /**
    * Read every parseable record; malformed lines from a crash are skipped.
-   * The cache is valid only while the inode, size, mtime and ctime are all
-   * unchanged. A size/identity check alone misses an in-place rewrite that
-   * ends at a larger size (restore/repair tools keep the inode), so any stat
-   * change falls back to a full parse.
+   * A cache hit requires the inode, size, mtime and ctime to all be unchanged;
+   * this store extends the cache for its own appends while holding the file
+   * lock. Any other stat change may be an in-place rewrite that ends at a
+   * larger size (restore/repair tools keep the inode), so it falls back to a
+   * full parse.
    */
   async readAll(): Promise<StoredRecord[]> {
     let handle: Awaited<ReturnType<typeof fs.open>>

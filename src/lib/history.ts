@@ -78,7 +78,14 @@ export function buildImpact(records: readonly StoredRecord[], skill: string, opt
   const group = foldSamples(records).find((item) => item.skill === skill)
   const samples = group ? group.samples : []
   const edits = records
-    .filter((record) => record && record.t === 'edit' && record.skill === skill && Number.isFinite(record.at))
+    .filter(
+      (record) =>
+        record &&
+        record.t === 'edit' &&
+        record.skill === skill &&
+        Number.isFinite(record.at) &&
+        record.verdict !== 'reject',
+    )
     .sort((a, b) => a.at - b.at)
   const comparisons = edits.map((edit) => {
     const judged = samples.filter((s) => s.window || !s.ok)

@@ -5,6 +5,7 @@
 
 interface Window {
   __SEV_ENABLE_POPUP__?: boolean
+  __SEV_FETCH_TIMEOUT_MS__?: number
 }
 
 type DeepPartial<T> = T extends readonly (infer U)[]
@@ -52,6 +53,8 @@ interface AppState {
   error: string | null
   data: ReportData | null
   fetchedAt: number
+  turnData?: ReportData | null
+  turnFetchedAt?: number
   stepFilter?: string
   stepOnlyIssues?: boolean
   stepSessionFilter?: string

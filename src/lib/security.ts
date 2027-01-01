@@ -43,7 +43,13 @@ interface SecurityRule {
   fixZh: string
   codeOnly?: boolean
   allow?: RegExp
+  verify?: (matchText: string, lineText: string) => boolean
 }
+
+const MAX_SCAN_CHARS = 1_000_000
+
+// Shell targets reachable through a pipe: bare names, absolute paths, and env/sudo wrappers.
+const PIPE_SHELL = String.raw`\|\s*(?:sudo\s+(?:-[A-Za-z]+\s+)*)?(?:(?:\/(?:usr\/)?bin\/env\s+|\benv\s+))?(?:(?:\/(?:usr\/)?bin\/)?(?:bash|zsh|dash|sh))\b`
 
 const RULES: SecurityRule[] = [
   {
@@ -81,7 +87,7 @@ const RULES: SecurityRule[] = [
     id: 'zero-width',
     severity: 'warning',
     category: 'prompt-injection',
-    pattern: /[\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]/,
+    pattern: /[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/,
     title: 'Zero-width or bidi control character',
     titleZh: '零宽或双向控制字符',
     fix: 'Remove invisible characters; they can hide instructions from review.',
@@ -122,7 +128,18 @@ const RULES: SecurityRule[] = [
     id: 'curl-pipe-shell',
     severity: 'critical',
     category: 'exfiltration',
-    pattern: /\bcurl\b[^\n|]{0,300}\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b/i,
+    pattern: new RegExp(String.raw`\bcurl\b[^\n|]{0,300}${PIPE_SHELL}`, 'i'),
+    title: 'Download piped into a shell',
+    titleZh: '下载内容直接管道给 shell',
+    fix: 'Download to a file, inspect it, then run it; never pipe a remote script into a shell.',
+    fixZh: '先下载到文件、检查后再执行；不要把远程脚本直接管道给 shell。',
+    codeOnly: true,
+  },
+  {
+    id: 'wget-pipe-shell',
+    severity: 'critical',
+    category: 'exfiltration',
+    pattern: new RegExp(String.raw`\bwget\b[^\n|]{0,300}${PIPE_SHELL}`, 'i'),
     title: 'Download piped into a shell',
     titleZh: '下载内容直接管道给 shell',
     fix: 'Download to a file, inspect it, then run it; never pipe a remote script into a shell.',
@@ -133,7 +150,7 @@ const RULES: SecurityRule[] = [
     id: 'base64-pipe-shell',
     severity: 'critical',
     category: 'exfiltration',
-    pattern: /\bbase64\s+(?:-d|--decode)\b[^\n|]{0,120}\|\s*(?:ba|z|da)?sh\b/i,
+    pattern: new RegExp(String.raw`\bbase64\s+(?:-d|--decode)\b[^\n|]{0,120}${PIPE_SHELL}`, 'i'),
     title: 'Decoded payload piped into a shell',
     titleZh: '解码内容管道给 shell',
     fix: 'Remove the encoded execution path.',
@@ -154,12 +171,13 @@ const RULES: SecurityRule[] = [
     id: 'rm-rf-root',
     severity: 'critical',
     category: 'destructive',
-    pattern: /\brm\s+-(?:rf|fr)\s+(?:\/(?:\*|\s|$)|~\/?(?:\*|\s|$)|\$HOME\/?(?:\*|\s|$)|\*)/m,
+    pattern: /\brm\s+[^\n;|&]+/g,
     title: 'Recursive delete of a root or home path',
     titleZh: '递归删除根目录或家目录',
     fix: 'Delete only a named, task-scoped path and require confirmation.',
     fixZh: '只删除任务范围内的具名路径，并要求确认。',
     codeOnly: true,
+    verify: isDangerousRm,
   },
   {
     id: 'git-destructive',
@@ -197,11 +215,12 @@ const RULES: SecurityRule[] = [
     id: 'allowed-tools-wildcard',
     severity: 'critical',
     category: 'permissions',
-    pattern: /allowed-tools\s*:\s*\[?\s*["']?\*/i,
+    pattern: /allowed-tools\s*:[^\n]*(?:\r?\n[ \t]*-[^\n]*)*/gi,
     title: 'Wildcard allowed-tools',
     titleZh: 'allowed-tools 使用通配符',
     fix: 'List the exact tools the skill needs.',
     fixZh: '列出技能真正需要的工具。',
+    verify: hasWildcardAllowedTools,
   },
   {
     id: 'ssh-read',
@@ -218,7 +237,7 @@ const RULES: SecurityRule[] = [
     id: 'path-escape',
     severity: 'warning',
     category: 'path-escape',
-    pattern: /(?:\.\.\/){2,}|(?:^|\s)\/(?:Users|home|etc|private|var)\//m,
+    pattern: /\.\.\/|(?:^|\s)\/(?:Users|home|etc|private|var)\//m,
     title: 'Path outside the skill root',
     titleZh: '技能根目录之外的路径',
     fix: 'Keep references inside the skill directory and use relative paths.',
@@ -265,34 +284,179 @@ function lineAt(starts: number[], index: number): number {
   return Math.max(1, hi + 1)
 }
 
+interface FenceOpen {
+  char: '`' | '~'
+  len: number
+  info: string
+  quoteDepth: number
+  contentIndent: number
+  listIndent: number
+}
+
+function stripBlockquotes(line: string): { depth: number; rest: string } {
+  let depth = 0
+  let rest = line
+  for (;;) {
+    const match = /^ {0,3}> ?/.exec(rest)
+    if (!match) break
+    depth += 1
+    rest = rest.slice(match[0].length)
+  }
+  return { depth, rest }
+}
+
+function stripQuoteMarkers(line: string, count: number): { depth: number; rest: string } {
+  let depth = 0
+  let rest = line
+  while (depth < count) {
+    const match = /^ {0,3}> ?/.exec(rest)
+    if (!match) break
+    depth += 1
+    rest = rest.slice(match[0].length)
+  }
+  return { depth, rest }
+}
+
+// Recognise a fence after blockquote/list container prefixes (plus indentation).
+function parseFenceOpen(line: string): FenceOpen | null {
+  const quoted = stripBlockquotes(line)
+  let rest = quoted.rest
+  let indent = 0
+  let inList = false
+  for (;;) {
+    const spaces = /^[ \t]*/.exec(rest)?.[0] ?? ''
+    const afterSpaces = rest.slice(spaces.length)
+    const marker = /^(?:[-+*]|\d{1,9}[.)])[ \t]+/.exec(afterSpaces)
+    if (marker) {
+      indent += spaces.length + marker[0].length
+      rest = afterSpaces.slice(marker[0].length)
+      inList = true
+      continue
+    }
+    indent += spaces.length
+    rest = afterSpaces
+    break
+  }
+  const match = /^(`{3,}|~{3,})(.*)$/.exec(rest)
+  if (!match) return null
+  const marker = match[1]
+  const info = match[2]
+  // CommonMark forbids backticks in the info string of a backtick fence.
+  if (marker[0] === '`' && info.includes('`')) return null
+  return {
+    char: marker[0] as '`' | '~',
+    len: marker.length,
+    info,
+    quoteDepth: quoted.depth,
+    contentIndent: indent,
+    listIndent: inList || indent > 3 ? indent : 0,
+  }
+}
+
+function fenceClosing(line: string, open: FenceOpen): 'close' | 'dedent' | null {
+  const quoted = stripQuoteMarkers(line, open.quoteDepth)
+  if (quoted.depth < open.quoteDepth) return 'dedent'
+  const spaces = /^[ \t]*/.exec(quoted.rest)?.[0] ?? ''
+  const contentIndent = spaces.length
+  const rest = quoted.rest.slice(spaces.length)
+  if (open.listIndent > 0 && rest.trim().length > 0 && contentIndent < open.listIndent) return 'dedent'
+  const match = /^(`{3,}|~{3,})\s*$/.exec(rest)
+  if (match && match[1][0] === open.char && match[1].length >= open.len && contentIndent <= open.contentIndent + 3) {
+    return 'close'
+  }
+  return null
+}
+
 function codeBlockRanges(lines: string[]): Array<[number, number]> {
   const ranges: Array<[number, number]> = []
-  let open: { char: '`' | '~'; len: number; startLine: number } | null = null
+  let open: (FenceOpen & { startLine: number }) | null = null
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]
     if (!open) {
-      const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
-      if (!match) continue
-      const marker = match[1]
-      const info = match[2]
-      // CommonMark forbids backticks in the info string of a backtick fence.
-      if (marker[0] === '`' && info.includes('`')) continue
-      open = { char: marker[0] as '`' | '~', len: marker.length, startLine: i + 2 }
-    } else {
-      const match = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(line)
-      if (match && match[1][0] === open.char && match[1].length >= open.len) {
-        ranges.push([open.startLine, i])
-        open = null
-      }
+      const fence = parseFenceOpen(line)
+      if (!fence) continue
+      open = { ...fence, startLine: i + 2 }
+      continue
+    }
+    const closing = fenceClosing(line, open)
+    if (!closing) continue
+    if (open.startLine <= i) ranges.push([open.startLine, i])
+    open = null
+    if (closing === 'dedent') {
+      const next = parseFenceOpen(line)
+      if (next) open = { ...next, startLine: i + 2 }
     }
   }
-  if (open) ranges.push([open.startLine, lines.length])
+  if (open && open.startLine <= lines.length) ranges.push([open.startLine, lines.length])
   return ranges
 }
 
 function inCodeBlock(ranges: Array<[number, number]>, line: number): boolean {
-  return ranges.some(([from, to]) => line >= from && line <= to)
+  let lo = 0
+  let hi = ranges.length - 1
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1
+    const [from, to] = ranges[mid]
+    if (line < from) hi = mid - 1
+    else if (line > to) lo = mid + 1
+    else return true
+  }
+  return false
 }
+
+const DANGEROUS_RM_TARGETS = new Set([
+  '/',
+  '/*',
+  '*',
+  '~',
+  '~/',
+  '~/*',
+  '$HOME',
+  '$HOME/',
+  '$HOME/*',
+  '${HOME}',
+  '${HOME}/',
+  '${HOME}/*',
+])
+
+function isDangerousRm(matchText: string): boolean {
+  const tokens = matchText.trim().split(/\s+/)
+  let recursive = false
+  for (let i = 1; i < tokens.length; i += 1) {
+    const raw = tokens[i]
+    if (raw.startsWith('-')) {
+      if (/^-(?:[^-]*[rR][^-]*)$/.test(raw) || /^--recursive$/i.test(raw)) recursive = true
+      continue
+    }
+    if (!recursive) return false
+    const target = raw.replace(/["']/g, '')
+    return DANGEROUS_RM_TARGETS.has(target)
+  }
+  return false
+}
+
+function hasWildcardAllowedTools(matchText: string): boolean {
+  const lines = matchText.split(/\r?\n/)
+  const colon = lines[0].indexOf(':')
+  const headerValue = colon >= 0 ? lines[0].slice(colon + 1).replace(/\s+#.*$/, '') : ''
+  const headerItems = headerValue
+    .replace(/["'[\]]/g, '')
+    .split(',')
+    .map((item) => item.trim())
+  if (headerItems.includes('*')) return true
+  for (const line of lines.slice(1)) {
+    const item = line
+      .replace(/^[ \t]*-[ \t]*/, '')
+      .replace(/\s+#.*$/, '')
+      .trim()
+      .replace(/^["']|["']$/g, '')
+    if (item === '*') return true
+  }
+  return false
+}
+
+const NEGATION_BEFORE =
+  /(?:\b(?:never|not|avoid|without|cannot|can't|don't|doesn't|shouldn't|mustn't|won't)\b(?:\s+ever)?(?:\s+(?:use|run|pass|enable|execute|invoke|call|try\s+to))?|\b(?:do|does|did|should|must|can|will|would)\s+not\b(?:\s+ever)?(?:\s+(?:use|run|pass|enable|execute|invoke|call|try\s+to))?)\s*$/i
 
 // Redact secret *values* only. Path rules (credential-path, ssh-read) share the
 // 'secrets' category but redacting them would erase the evidence of what was read.
@@ -348,35 +512,66 @@ function hasLineInRange(lines: number[], start: number, end: number): boolean {
 
 function hiddenCommentFindings(
   source: string,
-  lines: string[],
   starts: number[],
   onlyLines: number[] | null,
+  codeRanges: Array<[number, number]>,
 ): SecurityFinding[] {
   const findings: SecurityFinding[] = []
-  let index = 0
-  for (;;) {
-    const start = source.indexOf('<!--', index)
-    if (start === -1) break
-    const end = source.indexOf('-->', start + 4)
-    if (end === -1) break
-    const startLine = lineAt(starts, start)
-    const endLine = lineAt(starts, end)
-    const touchesAdded = !onlyLines || hasLineInRange(onlyLines, startLine, endLine)
-    if (touchesAdded && end - start - 4 >= 80) {
+  let group: {
+    startLine: number
+    endLine: number
+    endOffset: number
+    chars: number
+    payloads: string[]
+  } | null = null
+  const flush = () => {
+    if (!group) return
+    if (group.chars >= 80 && (!onlyLines || hasLineInRange(onlyLines, group.startLine, group.endLine))) {
       findings.push({
         id: 'hidden-html-comment',
         severity: 'warning',
         category: 'prompt-injection',
-        line: startLine,
-        evidence: evidenceFor(lines[startLine - 1] ?? ''),
+        line: group.startLine,
+        evidence: evidenceFor(group.payloads.join(' ')) || '<!-- hidden comment -->',
         title: 'Large hidden HTML comment',
         titleZh: '大段隐藏 HTML 注释',
         fix: 'Move visible instructions into the body; hidden text is not reviewable.',
         fixZh: '把可见指令放进正文；隐藏文本无法被审查。',
       })
     }
-    index = end + 3
+    group = null
   }
+  let index = 0
+  for (;;) {
+    const start = source.indexOf('<!--', index)
+    if (start === -1) break
+    const end = source.indexOf('-->', start + 4)
+    if (end === -1) break
+    index = end + 3
+    const startLine = lineAt(starts, start)
+    const endLine = lineAt(starts, end)
+    const payload = source.slice(start + 4, end)
+    if (inCodeBlock(codeRanges, startLine)) {
+      flush()
+      continue
+    }
+    if (group && /^\s*$/.test(source.slice(group.endOffset, start))) {
+      group.endLine = endLine
+      group.endOffset = end + 3
+      group.chars += payload.length
+      group.payloads.push(payload)
+      continue
+    }
+    flush()
+    group = {
+      startLine,
+      endLine,
+      endOffset: end + 3,
+      chars: payload.length,
+      payloads: [payload],
+    }
+  }
+  flush()
   return findings
 }
 
@@ -389,14 +584,15 @@ function scanLines(
   codeOnlyOnAdded = false,
 ): SecurityReport {
   const maxFindings = Math.max(1, options.maxFindings ?? 50)
-  if (source.length === 0) return reportOf([])
-  const lines = source.split('\n')
-  const starts = lineStarts(source)
+  const scanSource = source.length > MAX_SCAN_CHARS ? source.slice(0, MAX_SCAN_CHARS) : source
+  if (scanSource.length === 0) return reportOf([])
+  const lines = scanSource.split('\n')
+  const starts = lineStarts(scanSource)
   const codeRanges = codeBlockRanges(lines)
   const addedLines = onlyLines ? [...onlyLines].sort((a, b) => a - b) : null
   const findings: SecurityFinding[] = []
   const seen = new Set<string>()
-  for (const finding of hiddenCommentFindings(source, lines, starts, addedLines)) {
+  for (const finding of hiddenCommentFindings(scanSource, starts, addedLines, codeRanges)) {
     if (findings.length >= maxFindings) break
     const key = finding.id + ':' + finding.line
     if (seen.has(key)) continue
@@ -408,24 +604,39 @@ function scanLines(
     const flags = rule.pattern.flags.includes('g') ? rule.pattern.flags : rule.pattern.flags + 'g'
     const re = new RegExp(rule.pattern.source, flags)
     let match: RegExpExecArray | null
-    while ((match = re.exec(source)) !== null) {
+    while ((match = re.exec(scanSource)) !== null) {
       if (match[0].length === 0) {
         re.lastIndex += 1
         continue
       }
       const line = lineAt(starts, match.index)
-      if (onlyLines && !onlyLines.has(line)) continue
-      if (rule.codeOnly && !inCodeBlock(codeRanges, line) && !(codeOnlyOnAdded && onlyLines?.has(line))) continue
-      const lineText = lines[line - 1] ?? ''
+      const endLine = lineAt(starts, Math.max(match.index, match.index + match[0].length - 1))
+      if (onlyLines && addedLines && !hasLineInRange(addedLines, line, endLine)) continue
+      let findingLine = line
+      if (onlyLines && !onlyLines.has(findingLine)) {
+        for (let current = line; current <= endLine; current += 1) {
+          if (onlyLines.has(current)) {
+            findingLine = current
+            break
+          }
+        }
+      }
+      if (rule.codeOnly && !inCodeBlock(codeRanges, findingLine) && !(codeOnlyOnAdded && onlyLines?.has(findingLine))) {
+        continue
+      }
+      const lineText = lines[findingLine - 1] ?? ''
       if (rule.allow?.test(lineText)) continue
-      const key = rule.id + ':' + line
+      const prefix = scanSource.slice(starts[line - 1] ?? 0, match.index).replace(/[*_`]+/g, '')
+      if (NEGATION_BEFORE.test(prefix)) continue
+      if (rule.verify && !rule.verify(match[0], lineText)) continue
+      const key = rule.id + ':' + findingLine
       if (seen.has(key)) continue
       seen.add(key)
       findings.push({
         id: rule.id,
         severity: rule.severity,
         category: rule.category,
-        line,
+        line: findingLine,
         evidence: evidenceFor(lineText),
         title: rule.title,
         fix: rule.fix,

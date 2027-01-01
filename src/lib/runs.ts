@@ -96,9 +96,26 @@ export function turnLoads(records: readonly StoredRecord[]) {
     string,
     { sessionId: string; turn: number; skills: string[]; firstAt: number; lastAt: number }
   >()
-  for (const record of records) {
+  const resetIndex = new Map<string, number>()
+  for (let index = 0; index < records.length; index += 1) {
+    const record = records[index]
+    if (!record || record.t !== 'reset' || typeof record.skill !== 'string' || !Number.isFinite(Number(record.at))) {
+      continue
+    }
+    resetIndex.set(record.skill, index)
+  }
+  const seenInvocations = new Set<string>()
+  for (let index = 0; index < records.length; index += 1) {
+    const record = records[index]
     if (!record || record.t !== 'skill' || typeof record.sessionId !== 'string') continue
     if (typeof record.turn !== 'number' || typeof record.skill !== 'string') continue
+    const resetAt = resetIndex.get(record.skill)
+    if (resetAt !== undefined && index < resetAt) continue
+    if (record.via === 'invocation') {
+      const key = `${record.sessionId}|${record.callId ?? ''}`
+      if (seenInvocations.has(key)) continue
+      seenInvocations.add(key)
+    }
     const key = `${record.sessionId}#${record.turn}`
     const entry = byTurn.get(key) ?? {
       sessionId: record.sessionId,
@@ -328,9 +345,9 @@ export function runsOf(
         const summed = {
           ...run,
           closed: draw.length,
-          toolCalls: draw.reduce((a, w) => a + (w.toolCalls ?? 0), 0),
-          errors: draw.reduce((a, w) => a + (w.errors ?? 0), 0),
-          loopErrors: draw.reduce((a, w) => a + (w.loopErrors ?? 0), 0),
+          toolCalls: draw.reduce((a, w) => a + (Number(w.toolCalls) || 0), 0),
+          errors: draw.reduce((a, w) => a + (Number(w.errors) || 0), 0),
+          loopErrors: draw.reduce((a, w) => a + (Number(w.loopErrors) || 0), 0),
           corrections: draw.reduce((a, w) => a + (Array.isArray(w.corrections) ? w.corrections.length : 0), 0),
         }
         return scoreRun(summed, skillScores, thresholds, minSamples).total

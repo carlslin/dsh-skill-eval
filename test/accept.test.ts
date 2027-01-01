@@ -484,3 +484,39 @@ test('pickBaseUrl ignores idle or stale relay-bridge records', () => {
     { baseUrl: 'http://127.0.0.1:3333', source: 'relay-bridge' },
   )
 })
+
+test('versioned-route and canonical-route reject same-count different-shape payloads', async () => {
+  const extraTop = { ...MODERN, legacyOnly: true }
+  const top = await runAcceptance({
+    baseUrl: 'http://x',
+    fetchReport: async () => extraTop,
+    fetchVersioned: async () => MODERN,
+  })
+  assert.equal(byId(top.results, 'versioned-route').ok, false)
+  assert.equal(byId(top.results, 'canonical-route').ok, false)
+  assert.equal(byId(top.results, 'versioned-route').detail.includes('same report'), false)
+
+  const nested = { ...MODERN, scoring: { ...MODERN.scoring, legacyScoringKey: 1 } }
+  const scoring = await runAcceptance({
+    baseUrl: 'http://x',
+    fetchReport: async () => nested,
+    fetchVersioned: async () => MODERN,
+  })
+  assert.equal(byId(scoring.results, 'versioned-route').ok, false)
+  assert.equal(byId(scoring.results, 'canonical-route').ok, false)
+})
+
+test('route generation checks compare generation fields beyond key sets', async () => {
+  const current = { ...MODERN, scoring: { ...MODERN.scoring, rubricVersion: '2026.1' } }
+  const older = { ...MODERN, scoring: { ...MODERN.scoring, rubricVersion: '2025.9' } }
+  const report = await runAcceptance({
+    baseUrl: 'http://x',
+    fetchReport: async () => older,
+    fetchVersioned: async () => current,
+  })
+  assert.equal(byId(report.results, 'versioned-route').ok, false)
+  assert.equal(byId(report.results, 'canonical-route').ok, false)
+
+  const direct = checkVersionedPayload(current, older)
+  assert.equal(byId(direct, 'canonical-route').ok, false)
+})

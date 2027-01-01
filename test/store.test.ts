@@ -365,6 +365,48 @@ test('readAll cache detects a same-size in-place rewrite via metadata change', a
   })
 })
 
+test('readAll reuses parsed records after this store appends without reparsing the file', async () => {
+  await withStore(async (store) => {
+    await store.append({ t: 'skill', at: 1, sessionId: 's', skill: 'old', callId: 'c1', ok: true })
+    const first = await store.readAll()
+    assert.equal(first.length, 1)
+    const cachedRecord = first[0]
+    await store.append({ t: 'skill', at: 2, sessionId: 's', skill: 'newer', callId: 'c2', ok: true })
+    let parses = 0
+    const json = JSON as unknown as { parse: typeof JSON.parse }
+    const originalParse = json.parse
+    json.parse = ((...args: Parameters<typeof JSON.parse>) => {
+      parses += 1
+      return originalParse(...args)
+    }) as typeof JSON.parse
+    try {
+      const second = await store.readAll()
+      assert.equal(second.length, 2)
+      assert.equal(second[0], cachedRecord, 'existing parsed record is reused')
+      assert.equal(second[1]?.skill, 'newer')
+      assert.equal(parses, 0, 'reading after an own append does not reparse the file')
+    } finally {
+      json.parse = originalParse
+    }
+  })
+})
+
+test('readAll keeps the append fast path safe after a torn external tail', async () => {
+  await withStore(async (store) => {
+    await store.append({ t: 'skill', at: 1, sessionId: 's', skill: 'a', callId: 'c1', ok: true })
+    assert.equal((await store.readAll()).length, 1)
+    await appendFile(store.file, '{"t":"skill","skill":"torn', 'utf8')
+    await store.append({ t: 'skill', at: 2, sessionId: 's', skill: 'b', callId: 'c2', ok: true })
+    const records = await store.readAll()
+    const fresh = await new EventStore(store.dir).readAll()
+    assert.deepEqual(records, fresh)
+    assert.deepEqual(
+      records.map((record) => record.skill),
+      ['a', 'b'],
+    )
+  })
+})
+
 test('foldSamples excludes loads older than the latest append-only reset marker', () => {
   const folded = foldSamples([
     { t: 'skill', at: 100, sessionId: 's', skill: 'alpha', callId: 'c1', ok: true },

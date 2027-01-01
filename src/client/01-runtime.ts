@@ -36,6 +36,8 @@ const store = createStore<AppState>({
   error: null,
   data: null,
   fetchedAt: 0,
+  turnData: null,
+  turnFetchedAt: 0,
   query: '',
   onlyActionable: false,
   hideProvisional: false,

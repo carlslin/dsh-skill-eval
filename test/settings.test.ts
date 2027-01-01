@@ -162,6 +162,47 @@ test('out-of-order thresholds are rejected with one error and no threshold value
   )
 })
 
+test('partial threshold updates are validated against the current base thresholds', () => {
+  const base = { thresholds: { excellent: 90, good: 80, pass: 70 } }
+  const badPass = normalizeSettings({ 'thresholds.pass': '95' }, base)
+  assert.deepEqual(
+    badPass.errors.map((error) => error.key),
+    ['thresholds.order'],
+  )
+  assert.equal('thresholds.pass' in badPass.values, false)
+
+  const flatBase = { 'thresholds.excellent': 90, 'thresholds.good': 80, 'thresholds.pass': 70 }
+  const badGood = normalizeSettings({ 'thresholds.good': '95' }, flatBase)
+  assert.deepEqual(
+    badGood.errors.map((error) => error.key),
+    ['thresholds.order'],
+  )
+  assert.equal('thresholds.good' in badGood.values, false)
+
+  const good = normalizeSettings({ 'thresholds.pass': '60' }, base)
+  assert.deepEqual(good.errors, [])
+  assert.equal(good.values['thresholds.pass'], 60)
+
+  const goodPair = normalizeSettings({ 'thresholds.excellent': '85', 'thresholds.good': '75' }, base)
+  assert.deepEqual(goodPair.errors, [])
+  assert.equal(goodPair.values['thresholds.excellent'], 85)
+  assert.equal(goodPair.values['thresholds.good'], 75)
+
+  // Without a base, defaults are the effective thresholds for the missing fields.
+  const noBase = normalizeSettings({ 'thresholds.pass': '95' })
+  assert.deepEqual(
+    noBase.errors.map((error) => error.key),
+    ['thresholds.order'],
+  )
+  assert.equal('thresholds.pass' in noBase.values, false)
+
+  // A config-shaped base with a custom band is honored.
+  const customBase = { weights: {}, thresholds: { excellent: 99, good: 96, pass: 70 } }
+  const custom = normalizeSettings({ 'thresholds.pass': '95' }, customBase)
+  assert.deepEqual(custom.errors, [])
+  assert.equal(custom.values['thresholds.pass'], 95)
+})
+
 test('normalizeSettings rejects fractional integer schema fields', () => {
   const { values, errors } = normalizeSettings({
     windowTtlMs: 60_000.5,

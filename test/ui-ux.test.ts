@@ -351,6 +351,21 @@ test('read origin gate rejects a rebinding Host even with same-origin fetch meta
   assert.equal(gate.trustedRead({ headers: { host: 'localhost:60018', 'sec-fetch-site': 'same-origin' } }), true)
 })
 
+test('an explicit reverse-proxy host allowlist does not weaken default loopback fencing', () => {
+  const previous = process.env.DSH_SKILL_EVAL_ALLOWED_HOSTS
+  try {
+    const gate = createOriginGate()
+    assert.equal(gate.trustedRead({ headers: { host: 'skills.internal.example' } }), false)
+    process.env.DSH_SKILL_EVAL_ALLOWED_HOSTS = 'skills.internal.example, https://other.example:8443'
+    assert.equal(gate.trustedRead({ headers: { host: 'skills.internal.example' } }), true)
+    assert.equal(gate.trustedWrite({ headers: { host: 'other.example:8443' } }), true)
+    assert.equal(gate.trustedRead({ headers: { host: 'evil.example' } }), false)
+  } finally {
+    if (previous === undefined) delete process.env.DSH_SKILL_EVAL_ALLOWED_HOSTS
+    else process.env.DSH_SKILL_EVAL_ALLOWED_HOSTS = previous
+  }
+})
+
 test('all-zero weights yield one validation error across normalize and effective checks', () => {
   const normalized = normalizeSettings({
     'weights.static': 0,

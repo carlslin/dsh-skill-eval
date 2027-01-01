@@ -10,6 +10,41 @@ const UNIT_ZH: Record<string, string> = {
 const unitLabel = (unit: string | undefined, lang: string, unitZh?: string) =>
   !unit ? '' : lang === 'zh' ? unitZh || UNIT_ZH[unit] || unit : unit
 
+/** Shipped defaults for every editable setting (kept in sync with Config schema). */
+const SETTINGS_DEFAULTS: Record<string, unknown> = {
+  'weights.static': 30,
+  'weights.reliability': 25,
+  'weights.effectiveness': 30,
+  'weights.efficiency': 15,
+  'thresholds.excellent': 90,
+  'thresholds.good': 80,
+  'thresholds.pass': 70,
+  minSamples: 3,
+  windowToolCalls: 12,
+  windowTtlMs: 1_800_000,
+  maxAdvice: 3,
+  ciResamples: 200,
+  tokenBudgetPerLoad: 20_000,
+  cacheReadWeight: 0,
+  pruneMinLoads: 12,
+  pruneMaxScore: 60,
+  editBudgetMax: 4,
+  editBudgetMin: 1,
+  editBudgetHorizon: 6,
+  noveltyWindow: 2,
+  mcpErrorRatePercent: 20,
+  mcpToolErrorRatePercent: 30,
+  mcpP95Ms: 3000,
+  mcpToolP95Ms: 5000,
+  adviceNoiseFloor: true,
+  redactCorrections: false,
+  countTokens: true,
+  promptHint: true,
+  reportOnTurnEnd: true,
+  turnReports: true,
+  turnReportsKeep: 50,
+}
+
 const settingsStore = createStore<{
   loading: boolean
   saving: boolean
@@ -107,7 +142,8 @@ async function postSettingsPayload(
 
 async function saveSettings(values: Record<string, unknown>): Promise<boolean> {
   // Invalidate any in-flight GET; its snapshot predates this save.
-  settingsGeneration += 1
+  const generation = (settingsGeneration += 1)
+  const isCurrent = () => generation === settingsGeneration
   settingsStore.set((state) => ({ ...state, saving: true, error: null, savedAt: 0 }))
   try {
     let result: { response: Response; payload: SettingsSavePayload }
@@ -119,7 +155,9 @@ async function saveSettings(values: Record<string, unknown>): Promise<boolean> {
       result = await postSettingsPayload(SETTINGS_URL_FALLBACK, values)
     }
     const { response, payload } = result
+    if (!isCurrent()) return false
     if (!response.ok || payload.saved !== true) {
+      if (!isCurrent()) return false
       settingsStore.set((state) => ({
         ...state,
         saving: false,
@@ -128,6 +166,7 @@ async function saveSettings(values: Record<string, unknown>): Promise<boolean> {
       }))
       return false
     }
+    if (!isCurrent()) return false
     settingsStore.set((state) => ({
       ...state,
       saving: false,
@@ -138,6 +177,7 @@ async function saveSettings(values: Record<string, unknown>): Promise<boolean> {
     load()
     return true
   } catch (error) {
+    if (!isCurrent()) return false
     settingsStore.set((state) => ({
       ...state,
       saving: false,
@@ -375,7 +415,7 @@ function SettingsForm(props: { webOpen?: boolean; inDialog?: boolean }) {
             type: 'button',
             className: 'sev-btn',
             disabled: state.saving,
-            onClick: () => applyPreset(DEFAULT_PRESET),
+            onClick: () => applyPreset(SETTINGS_DEFAULTS),
           },
           t.resetDefaults,
         ),

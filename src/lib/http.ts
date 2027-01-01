@@ -50,6 +50,12 @@ export function createOriginGate(): OriginGate {
     const hosts = new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
     const own = serverOrigin ? hostnameOf(serverOrigin) : ''
     if (own) hosts.add(own)
+    // Non-loopback reverse-proxy deployments can opt into their public host
+    // names without weakening the default DNS-rebinding fence.
+    for (const raw of String(process.env.DSH_SKILL_EVAL_ALLOWED_HOSTS ?? '').split(',')) {
+      const host = hostnameOf(raw.trim())
+      if (host) hosts.add(host)
+    }
     return hosts
   }
   return {

@@ -469,3 +469,233 @@ test('trigger CLI rejects missing flag values and invalid formats', async () => 
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('parseCliArgs rejects flags with missing values instead of falling back', () => {
+  assert.throws(() => parseCliArgs(['--data-dir']), /--data-dir.*value/i)
+  assert.throws(() => parseCliArgs(['http://h', '--data-dir']), /--data-dir.*value/i)
+  assert.throws(() => parseCliArgs(['--data-dir', '--release']), /--data-dir.*value/i)
+  assert.throws(() => parseCliArgs(['--data-dir=']), /--data-dir.*value/i)
+  assert.throws(() => parseCliArgs(['--catalog'], ['--catalog']), /--catalog.*value/i)
+  assert.throws(() => parseCliArgs(['--out'], ['--out']), /--out.*value/i)
+  assert.throws(() => parseCliArgs(['--url'], ['--url']), /--url.*value/i)
+})
+
+test('accept CLI rejects a trailing --data-dir without a value', async () => {
+  const home = await mkdtemp(path.join(tmpdir(), 'sev-cli-home-'))
+  try {
+    const result = await runNode('src/scripts/accept.mts', ['http://127.0.0.1:1', '--data-dir'], { DSH_HOME: home })
+    assert.notEqual(result.code, 0)
+    assert.match(result.stderr + result.stdout, /--data-dir.*requires a value/i)
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('cookie cache is scoped by origin, base path, token, and cookie attributes', async () => {
+  // Two base paths on one origin with different tokens must not share cookies.
+  let alphaHandshakes = 0
+  let betaHandshakes = 0
+  const twoPaths = http.createServer((req, res) => {
+    const url = new URL(req.url || '/', 'http://127.0.0.1')
+    if (url.pathname === '/alpha/' && url.searchParams.get('token') === 'ta') {
+      alphaHandshakes += 1
+      res.writeHead(303, { 'set-cookie': 'alpha=1; Path=/alpha; HttpOnly', location: '/alpha/' })
+      res.end()
+      return
+    }
+    if (url.pathname === '/beta/' && url.searchParams.get('token') === 'tb') {
+      betaHandshakes += 1
+      res.writeHead(303, { 'set-cookie': 'beta=1; Path=/beta; HttpOnly', location: '/beta/' })
+      res.end()
+      return
+    }
+    const cookie = String(req.headers.cookie || '')
+    if (url.pathname === '/alpha/skill-eval/data' && cookie.includes('alpha=1')) {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end('{"ok":true}')
+      return
+    }
+    if (url.pathname === '/beta/skill-eval/data' && cookie.includes('beta=1')) {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end('{"ok":true}')
+      return
+    }
+    res.writeHead(401, { 'content-type': 'text/plain' })
+    res.end('unauthorized')
+  })
+  await new Promise<void>((resolve) => twoPaths.listen(0, '127.0.0.1', resolve))
+  const pathsPort = (twoPaths.address() as import('node:net').AddressInfo).port
+  try {
+    await httpGet(`http://127.0.0.1:${pathsPort}/alpha?token=ta`, '/skill-eval/data', {
+      expectType: 'application/json',
+    })
+    await httpGet(`http://127.0.0.1:${pathsPort}/beta?token=tb`, '/skill-eval/data', {
+      expectType: 'application/json',
+    })
+    assert.equal(alphaHandshakes, 1)
+    assert.equal(betaHandshakes, 1)
+  } finally {
+    await waitClose(twoPaths)
+  }
+
+  // Same origin and path with a different token must perform its own handshake.
+  let oneHandshakes = 0
+  let twoHandshakes = 0
+  const tokens = http.createServer((req, res) => {
+    const url = new URL(req.url || '/', 'http://127.0.0.1')
+    if (url.pathname === '/' && url.searchParams.get('token') === 'one') {
+      oneHandshakes += 1
+      res.writeHead(303, { 'set-cookie': 'sess=one; Path=/; HttpOnly', location: '/' })
+      res.end()
+      return
+    }
+    if (url.pathname === '/' && url.searchParams.get('token') === 'two') {
+      twoHandshakes += 1
+      res.writeHead(303, { 'set-cookie': 'sess=two; Path=/; HttpOnly', location: '/' })
+      res.end()
+      return
+    }
+    if (url.pathname === '/data') {
+      res.writeHead(200, { 'content-type': 'text/plain' })
+      res.end(String(req.headers.cookie || ''))
+      return
+    }
+    res.writeHead(401, { 'content-type': 'text/plain' })
+    res.end('unauthorized')
+  })
+  await new Promise<void>((resolve) => tokens.listen(0, '127.0.0.1', resolve))
+  const tokenPort = (tokens.address() as import('node:net').AddressInfo).port
+  try {
+    const first = await httpGet(`http://127.0.0.1:${tokenPort}?token=one`, '/data')
+    assert.match(first.body, /sess=one/)
+    const second = await httpGet(`http://127.0.0.1:${tokenPort}?token=two`, '/data')
+    assert.match(second.body, /sess=two/)
+    assert.equal(oneHandshakes, 1)
+    assert.equal(twoHandshakes, 1)
+  } finally {
+    await waitClose(tokens)
+  }
+
+  // Path, Secure, and expired cookies are filtered before the request.
+  const attrs = http.createServer((req, res) => {
+    const url = new URL(req.url || '/', 'http://127.0.0.1')
+    if (url.pathname === '/' && url.searchParams.get('token') === 'attrs') {
+      res.setHeader('set-cookie', [
+        'scoped=1; Path=/only; HttpOnly',
+        'sec=1; Path=/; Secure; HttpOnly',
+        'gone=1; Path=/; Max-Age=0',
+      ])
+      res.writeHead(303, { location: '/' })
+      res.end()
+      return
+    }
+    const cookie = String(req.headers.cookie || '')
+    if (url.pathname === '/only/data') {
+      if (cookie.includes('scoped=1') && !cookie.includes('sec=') && !cookie.includes('gone=')) {
+        res.writeHead(200, { 'content-type': 'text/plain' })
+        res.end('ok')
+        return
+      }
+      res.writeHead(401, { 'content-type': 'text/plain' })
+      res.end('bad cookie: ' + cookie)
+      return
+    }
+    if (url.pathname === '/other/data') {
+      if (!cookie.includes('scoped=') && !cookie.includes('sec=') && !cookie.includes('gone=')) {
+        res.writeHead(200, { 'content-type': 'text/plain' })
+        res.end('ok')
+        return
+      }
+      res.writeHead(401, { 'content-type': 'text/plain' })
+      res.end('leaked cookie: ' + cookie)
+      return
+    }
+    res.writeHead(401, { 'content-type': 'text/plain' })
+    res.end('unauthorized')
+  })
+  await new Promise<void>((resolve) => attrs.listen(0, '127.0.0.1', resolve))
+  const attrsPort = (attrs.address() as import('node:net').AddressInfo).port
+  try {
+    const scoped = await httpGet(`http://127.0.0.1:${attrsPort}?token=attrs`, '/only/data')
+    assert.equal(scoped.body, 'ok')
+    const other = await httpGet(`http://127.0.0.1:${attrsPort}?token=attrs`, '/other/data')
+    assert.equal(other.body, 'ok')
+  } finally {
+    await waitClose(attrs)
+  }
+})
+
+test('verify-live rejects corrupt or stale snapshots, including an empty report', async () => {
+  const EMPTY = {
+    ...REPORT,
+    dataDir: '__DATA_DIR__',
+    skills: [],
+    runs: [],
+    totals: { invocations: 0, skills: 0, closed: 0, open: 0, storeError: null },
+  }
+  const scenarios = [
+    { name: 'corrupt JSON', report: EMPTY, snapshot: '{bad' },
+    {
+      name: 'old snapshot generation',
+      report: EMPTY,
+      snapshot: JSON.stringify({ skills: [], totals: { invocations: 0 } }),
+    },
+    {
+      name: 'stale snapshot totals',
+      report: { ...REPORT, dataDir: '__DATA_DIR__' },
+      snapshot: JSON.stringify({ ...REPORT, dataDir: '__DATA_DIR__', totals: { ...REPORT.totals, invocations: 0 } }),
+    },
+  ]
+  for (const scenario of scenarios) {
+    const dataDir = await mkdtemp(path.join(tmpdir(), 'sev-cli-vsnap-'))
+    await mkdir(path.join(dataDir, 'reports', 'turns'), { recursive: true })
+    const report = JSON.parse(JSON.stringify(scenario.report).replaceAll('__DATA_DIR__', dataDir))
+    const snapshot = scenario.snapshot.replaceAll('__DATA_DIR__', dataDir)
+    await writeFile(path.join(dataDir, 'reports', 'latest.json'), snapshot)
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url || '/', 'http://127.0.0.1')
+      if (url.pathname === '/skill-eval/data/1.30.0') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(report))
+        return
+      }
+      if (url.pathname === '/skill-eval/data') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(report))
+        return
+      }
+      if (url.pathname === '/skill-eval/settings/1.30.0') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ fields: [{ key: 'weights.static' }], values: { 'weights.static': 30 } }))
+        return
+      }
+      if (url.pathname === '/skill-eval/board/1.30.0') {
+        res.writeHead(200, { 'content-type': 'text/html' })
+        res.end('<html>Next steps What the evidence supports Screened edits config</html>')
+        return
+      }
+      if (url.pathname === '/skill-eval/board/1.30.0/config') {
+        res.writeHead(200, { 'content-type': 'text/html' })
+        res.end(
+          '<input name="weights.static"><input name="thresholds.excellent"><input name="tokenBudgetPerLoad"><input name="adviceNoiseFloor">',
+        )
+        return
+      }
+      res.writeHead(404, { 'content-type': 'text/plain' })
+      res.end('not found')
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address() as import('node:net').AddressInfo
+    const home = await mkdtemp(path.join(tmpdir(), 'sev-cli-home-'))
+    try {
+      const result = await runNode('src/scripts/verify-live.mts', [`http://127.0.0.1:${port}`], { DSH_HOME: home })
+      assert.notEqual(result.code, 0, scenario.name + '\n' + result.stdout)
+      assert.match(result.stdout, /\[FAIL\] latest-snapshot/, scenario.name + '\n' + result.stdout)
+      assert.doesNotMatch(result.stdout, /\[SKIP\] latest-snapshot/, scenario.name + '\n' + result.stdout)
+    } finally {
+      await waitClose(server)
+      await rm(home, { recursive: true, force: true })
+      await rm(dataDir, { recursive: true, force: true })
+    }
+  }
+})

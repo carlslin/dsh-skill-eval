@@ -202,6 +202,8 @@ export interface RecorderConfig {
   windowToolCalls?: number
   windowTtlMs?: number
   countTokens?: boolean
+  /** Live dsh-tool-skill catalog cap; used only when no durable description was captured. */
+  catalogDescriptionMaxLength?: number
   /**
    * Store only a redacted placeholder for user correction text (length +
    * correction flag) instead of the raw message. Rates still work; the report
@@ -679,23 +681,43 @@ export function createRecorder(
         const existingAggregate = storedFeedbackAggregate(target.feedback)
         const storedItems = storedFeedbackItems(target.feedbackItems)
         if (storedItems === null) {
-          // Legacy window without per-message breakdown: preserve its aggregate
-          // and apply the incoming item as an addition.
-          const feedback = existingAggregate
-            ? {
-                ...existingAggregate,
-                categories: { ...existingAggregate.categories },
-                notes: [...existingAggregate.notes],
-              }
-            : emptyFeedback()
+          // Legacy window without per-message breakdown. A single-message
+          // window can replace its old contribution exactly (counts, message
+          // category and the first note, which was the message note). For a
+          // multi-message window the old aggregate cannot be mapped back to
+          // messages, so the first update replaces the ambiguous aggregate with
+          // the current item plus explicit session:* categories; no old rating
+          // is ever double-counted. Later updates are exact via feedbackItems.
+          const singleMessage = ids.length === 1 && ids[0] === messageId
+          const messageFeedback = emptyFeedback()
           if (current) {
-            if (current.rating === 'positive') feedback.positive += 1
-            else if (current.rating === 'negative') feedback.negative += 1
+            if (current.rating === 'positive') messageFeedback.positive += 1
+            else if (current.rating === 'negative') messageFeedback.negative += 1
             if (current.category) {
-              feedback.categories[current.category] = (feedback.categories[current.category] ?? 0) + 1
+              messageFeedback.categories[current.category] = (messageFeedback.categories[current.category] ?? 0) + 1
             }
-            if (current.note && feedback.notes.length < 4) feedback.notes.push(noteText(current.note))
+            if (current.note && messageFeedback.notes.length < 4) messageFeedback.notes.push(noteText(current.note))
           }
+          const sessionFeedback = emptyFeedback()
+          if (existingAggregate) {
+            for (const [category, count] of Object.entries(existingAggregate.categories)) {
+              if (!category.startsWith('session:')) continue
+              sessionFeedback.categories[category] = count
+            }
+            if (singleMessage) {
+              const remaining = [...existingAggregate.notes]
+              // The old message note was recorded before any session notes
+              // when the message had a rating.
+              if (existingAggregate.positive + existingAggregate.negative > 0 && remaining.length > 0) {
+                remaining.shift()
+              }
+              for (const note of remaining) {
+                if (sessionFeedback.notes.length >= 4) break
+                sessionFeedback.notes.push(note)
+              }
+            }
+          }
+          const feedback = mergeFeedback(messageFeedback, sessionFeedback)
           const outItems: Record<string, StoredFeedbackItem> = {}
           if (current) {
             outItems[messageId] = {
@@ -708,6 +730,7 @@ export function createRecorder(
             ...target,
             feedback: hasFeedback(feedback) ? feedback : undefined,
             feedbackItems: Object.keys(outItems).length > 0 ? outItems : undefined,
+            feedbackSession: hasFeedback(sessionFeedback) ? sessionFeedback : undefined,
           })
           continue
         }
@@ -790,6 +813,9 @@ export function createRecorder(
         integrity,
         catalogDescription: catalog?.description,
         catalogComplete: catalog?.complete ?? resolved?.catalogComplete,
+        ...(typeof config.catalogDescriptionMaxLength === 'number'
+          ? { catalogDescriptionMaxLength: config.catalogDescriptionMaxLength }
+          : {}),
       })
       if (!profile) return
       await ensureFingerprintSeed()

@@ -65,6 +65,7 @@ function ReportOverlay() {
 
   useEffect(() => {
     if (!state.open) return undefined
+    acquireReport()
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') closeReport()
     }
@@ -79,6 +80,7 @@ function ReportOverlay() {
     return () => {
       window.removeEventListener('keydown', onKey)
       clearInterval(timer)
+      releaseReport()
     }
   }, [state.open])
 
@@ -215,7 +217,11 @@ function ReportOverlay() {
                 ? h('div', { className: 'sev-stale' }, h('b', null, t.staleTitle), h('span', null, t.staleHint))
                 : null,
               state.error
-                ? h('div', { className: 'sev-error' }, t.failed + ': ' + state.error + ' — ' + DATA_URL)
+                ? h(
+                    'div',
+                    { className: 'sev-error' },
+                    t.failed + ': ' + reportErrorText(state.error, t) + ' — ' + DATA_URL,
+                  )
                 : null,
               state.view === 'skills'
                 ? data && data.ranking

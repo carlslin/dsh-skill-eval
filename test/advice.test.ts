@@ -685,3 +685,22 @@ test('edit-unmeasured fires when both sides have enough loads but intervals over
   assert.ok(rule, advice.map((item) => item.id).join(','))
   assert.match(String(rule.evidence), /4 load\(s\) before.*4 after/)
 })
+
+test('small-sample cap wording does not claim a CI past the threshold is inside noise', () => {
+  const windows = Array.from({ length: 7 }, () => ({
+    corrections: ['不对'],
+    toolCalls: 3,
+    errors: 0,
+    errorNames: [],
+    otherSkills: [],
+    turnEnded: true,
+  }))
+  const samples = windows.map((window) => sample({ window }))
+  const stats = aggregate(samples)
+  const advice = buildAdvice({ stats, static: null, score: { dimensions: {} }, minSamples: 3, windows })
+  const rule = byId(advice, 'user-corrections')
+  assert.ok(rule)
+  assert.match(rule.evidence, /100-100%/)
+  assert.match(rule.evidence, /small[- ]sample/i)
+  assert.equal(rule.evidence.includes('not outside noise yet'), false)
+})

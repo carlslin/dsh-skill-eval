@@ -25,6 +25,118 @@ export const STALE_HINT =
 export const UNREACHABLE_HINT =
   'cannot reach the harness host: pass the current base URL as an argument or export DSH_WEB_URL (the GUI port changes on every launch)'
 
+function sortedObjectKeys(value: unknown): string[] {
+  return value && typeof value === 'object' && !Array.isArray(value) ? Object.keys(value).sort() : []
+}
+
+function reportShapeParts(payload: Json) {
+  const scoring = payload && typeof payload === 'object' ? payload.scoring : null
+  const skills = Array.isArray(payload?.skills) ? payload.skills : []
+  const skillShapes = skills
+    .filter((entry: Json) => entry && typeof entry === 'object' && !Array.isArray(entry))
+    .map((entry: Json) =>
+      JSON.stringify({
+        keys: sortedObjectKeys(entry),
+        score: sortedObjectKeys(entry.score),
+        stats: sortedObjectKeys(entry.stats),
+      }),
+    )
+    .sort()
+  return {
+    valid: Boolean(payload && typeof payload === 'object' && !Array.isArray(payload)),
+    top: sortedObjectKeys(payload).join(','),
+    scoringKeys: sortedObjectKeys(scoring).join(','),
+    weightsPercentKeys: sortedObjectKeys(scoring?.weightsPercent).join(','),
+    thresholdsKeys: sortedObjectKeys(scoring?.thresholds).join(','),
+    rubricVersion: scoring && typeof scoring === 'object' ? (scoring.rubricVersion ?? null) : null,
+    totalsKeys: sortedObjectKeys(payload?.totals).join(','),
+    validityKeys: sortedObjectKeys(payload?.validity).join(','),
+    rankingKeys: sortedObjectKeys(payload?.ranking).join(','),
+    skillShapes,
+  }
+}
+
+/** Compare two route payloads by keys/shape and generation markers (not data values). */
+export function compareReportGeneration(a: Json, b: Json): { same: boolean; detail: string } {
+  const first = reportShapeParts(a)
+  const second = reportShapeParts(b)
+  if (!first.valid || !second.valid) return { same: false, detail: 'one route did not return a JSON object' }
+  const differences: string[] = []
+  if (first.top !== second.top) differences.push('top-level keys')
+  if (
+    first.scoringKeys !== second.scoringKeys ||
+    first.weightsPercentKeys !== second.weightsPercentKeys ||
+    first.thresholdsKeys !== second.thresholdsKeys
+  ) {
+    differences.push('scoring shape')
+  }
+  if (first.rubricVersion !== second.rubricVersion) differences.push('scoring.rubricVersion')
+  if (first.totalsKeys !== second.totalsKeys) differences.push('totals shape')
+  if (first.validityKeys !== second.validityKeys) differences.push('validity shape')
+  if (first.rankingKeys !== second.rankingKeys) differences.push('ranking shape')
+  if (
+    first.skillShapes.length > 0 &&
+    second.skillShapes.length > 0 &&
+    first.skillShapes.join('|') !== second.skillShapes.join('|')
+  ) {
+    differences.push('skill entry shape')
+  }
+  return differences.length === 0
+    ? { same: true, detail: 'keys and generation fields agree' }
+    : { same: false, detail: differences.join(', ') + ' differ' }
+}
+
+/** Validate that a persisted snapshot carries the current report shape. */
+export function snapshotGenerationProblem(snapshot: Json): string | null {
+  if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return 'snapshot is not a JSON object'
+  const required = ['scoring', 'ranking', 'runs', 'mcpServers']
+  const missing = required.filter((key) => !(key in snapshot))
+  if (missing.length > 0) return `snapshot lacks ${missing.join(', ')} — this generation predates the current boards`
+  if (!Array.isArray(snapshot.skills)) return 'snapshot skills is not an array'
+  const totals = snapshot.totals
+  if (!totals || typeof totals !== 'object' || typeof totals.invocations !== 'number') {
+    return 'snapshot totals block is missing or invalid'
+  }
+  const scoring = snapshot.scoring
+  if (!scoring || typeof scoring !== 'object' || Array.isArray(scoring)) return 'snapshot scoring block is missing'
+  const scoringMissing = REQUIRED_SCORING_KEYS.filter((key) => !(key in scoring))
+  if (scoringMissing.length > 0) return `snapshot scoring block lacks ${scoringMissing.join(', ')}`
+  return null
+}
+
+/** Validate that a snapshot is not stale relative to the live report. */
+export function snapshotFreshnessProblem(snapshot: Json, live: Json): string | null {
+  if (!snapshot || typeof snapshot !== 'object' || !live || typeof live !== 'object') {
+    return 'cannot compare snapshot freshness'
+  }
+  if (typeof snapshot.dataDir === 'string' && typeof live.dataDir === 'string' && snapshot.dataDir !== live.dataDir) {
+    return 'snapshot dataDir does not match the live report'
+  }
+  const snapshotInvocations = snapshot.totals?.invocations
+  const liveInvocations = live.totals?.invocations
+  if (
+    typeof snapshotInvocations === 'number' &&
+    typeof liveInvocations === 'number' &&
+    snapshotInvocations !== liveInvocations
+  ) {
+    return `snapshot is stale: ${snapshotInvocations} load(s), live report has ${liveInvocations}`
+  }
+  const snapshotRubric = snapshot.scoring?.rubricVersion ?? null
+  const liveRubric = live.scoring?.rubricVersion ?? null
+  if (snapshotRubric !== liveRubric) {
+    return `snapshot rubricVersion ${String(snapshotRubric)} does not match live ${String(liveRubric)}`
+  }
+  if (typeof snapshot.generatedAt === 'string' && snapshot.generatedAt.trim()) {
+    const snapshotAt = Date.parse(snapshot.generatedAt)
+    if (!Number.isFinite(snapshotAt)) return 'snapshot generatedAt is invalid'
+    const liveAt = typeof live.generatedAt === 'string' ? Date.parse(live.generatedAt) : NaN
+    if (Number.isFinite(liveAt) && snapshotAt > liveAt + 1000) {
+      return 'snapshot generatedAt is newer than the live report'
+    }
+  }
+  return null
+}
+
 function isUnreachable(error: unknown): boolean {
   return Boolean(error && typeof error === 'object' && (error as { unreachable?: unknown }).unreachable === true)
 }
@@ -228,16 +340,9 @@ export function checkFileState({
     ),
   )
   if (parsed) {
+    const problem = snapshotGenerationProblem(parsed)
     const modern = ['scoring', 'ranking', 'runs', 'mcpServers'].filter((key) => key in parsed)
-    results.push(
-      result(
-        'snapshot-generation',
-        modern.length >= 3,
-        modern.length >= 3
-          ? `snapshot carries ${modern.join(', ')}`
-          : `snapshot lacks ${['scoring', 'ranking', 'runs', 'mcpServers'].filter((key) => !(key in parsed)).join(', ')} — this generation predates the current boards`,
-      ),
-    )
+    results.push(result('snapshot-generation', problem === null, problem ?? `snapshot carries ${modern.join(', ')}`))
   }
   return results
 }
@@ -277,17 +382,24 @@ export async function runAcceptance({
   if (typeof fetchVersioned === 'function') {
     try {
       const versioned = await fetchVersioned()
-      const same =
+      const bothObjects = Boolean(
+        canonical && versioned && typeof canonical === 'object' && typeof versioned === 'object',
+      )
+      const shape = bothObjects ? compareReportGeneration(versioned, canonical) : { same: true, detail: '' }
+      const sameLoads =
         canonical && versioned && canonical.totals
           ? canonical.totals.invocations === versioned.totals?.invocations
           : Boolean(versioned && 'scoring' in versioned)
+      const same = Boolean(sameLoads && shape.same)
       results.push(
         result(
           'versioned-route',
           same,
           same
             ? 'the versioned data route answers with the same report'
-            : 'versioned data route answers with a different generation',
+            : bothObjects && !shape.same
+              ? `versioned data route answers with a different generation (${shape.detail})`
+              : 'versioned data route answers with a different generation',
         ),
       )
       results.push(...checkVersionedPayload(versioned, canonical))
@@ -472,15 +584,14 @@ export function checkVersionedPayload(versioned: Json, canonical: Json): CheckRe
           : 'skill stats have no token fields — older generation',
     ),
   )
-  const canonicalKeys = canonical && typeof canonical === 'object' ? Object.keys(canonical).sort().join(',') : ''
-  const versionedKeys = versioned && typeof versioned === 'object' ? Object.keys(versioned).sort().join(',') : ''
+  const shape = compareReportGeneration(versioned, canonical)
   results.push(
     result(
       'canonical-route',
-      canonicalKeys === versionedKeys,
-      canonicalKeys === versionedKeys
+      shape.same,
+      shape.same
         ? 'canonical and versioned routes agree'
-        : 'canonical route still answers from an older handler (the versioned route is current; a restart fixes the canonical one)',
+        : `canonical route still answers from an older handler (the versioned route is current; a restart fixes the canonical one) — ${shape.detail}`,
     ),
   )
   return results

@@ -190,6 +190,8 @@ const STYLES = [
   '.sev-catalog-meta{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;min-width:0;font-size:12px}',
   '.sev-catalog-meta b{font-weight:600;color:var(--dsw-alias-label-primary, #18181b);white-space:nowrap}',
   '.sev-catalog-meta span{color:var(--dsw-alias-label-secondary, #52525b);font-variant-numeric:tabular-nums}',
+  '.sev-catalog-state{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:11.5px;color:var(--dsw-alias-label-secondary, #52525b)}',
+  '.sev-catalog-state b{font-weight:600;color:var(--dsw-alias-label-primary, #18181b)}',
   '.sev-table--catalog .sev-tr{grid-template-columns:1.5fr .8fr .6fr .55fr 1fr}',
   '.sev-matrix-card{min-width:0}',
   '.sev-matrix-wrap{overflow-x:auto;max-width:100%}',

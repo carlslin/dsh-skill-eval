@@ -12,6 +12,7 @@ import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { escapeHtml as escape } from './html.ts'
+import { DEFAULT_THRESHOLDS } from './score.ts'
 import { ensurePrivateDir, withFileLock, writePrivateAtomic } from './store.ts'
 
 export interface SettingsField {
@@ -332,7 +333,42 @@ const INTEGER_KEYS = new Set([
   'mcpToolErrorRatePercent',
 ])
 
-export function normalizeSettings(input: Record<string, unknown> | null | undefined): {
+const THRESHOLD_KEYS = ['thresholds.excellent', 'thresholds.good', 'thresholds.pass'] as const
+type ThresholdLeaf = 'excellent' | 'good' | 'pass'
+
+/** Read a base threshold from a config-shaped object, flat settings map, or band object. */
+function baseThreshold(base: unknown, leaf: ThresholdLeaf): number | undefined {
+  if (!base || typeof base !== 'object' || Array.isArray(base)) return undefined
+  const raw = base as Record<string, unknown>
+  const flat = raw[`thresholds.${leaf}`]
+  if (flat !== undefined) {
+    const value = Number(flat)
+    if (Number.isFinite(value)) return value
+  }
+  const nested = raw.thresholds
+  if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
+    const value = Number((nested as Record<string, unknown>)[leaf])
+    if (Number.isFinite(value)) return value
+  }
+  const direct = raw[leaf]
+  if (direct !== undefined && (typeof direct === 'number' || typeof direct === 'string')) {
+    const value = Number(direct)
+    if (Number.isFinite(value)) return value
+  }
+  return undefined
+}
+
+/**
+ * Parse and validate submitted values.
+ *
+ * `base` is an optional current config/settings shape used to validate
+ * partial threshold updates (excellent >= good >= pass) against the existing
+ * grade bands. Without it the defaults fill the missing bands.
+ */
+export function normalizeSettings(
+  input: Record<string, unknown> | null | undefined,
+  base?: unknown,
+): {
   values: Record<string, unknown>
   errors: Array<{ key: string; message: string }>
 } {
@@ -373,21 +409,28 @@ export function normalizeSettings(input: Record<string, unknown> | null | undefi
   }
   // Grade bands must stay descending; otherwise the saved values would be
   // silently reordered by resolveThresholds while the UI still shows the
-  // unsorted numbers. Report one error for the whole set and drop it.
-  const thresholdPairs: Array<[string, string]> = [
-    ['thresholds.excellent', 'thresholds.good'],
-    ['thresholds.good', 'thresholds.pass'],
-    ['thresholds.excellent', 'thresholds.pass'],
-  ]
-  let thresholdsOutOfOrder = false
-  for (const [higher, lower] of thresholdPairs) {
-    const a = values[higher]
-    const b = values[lower]
-    if (typeof a === 'number' && typeof b === 'number' && a < b) thresholdsOutOfOrder = true
-  }
-  if (thresholdsOutOfOrder) {
-    errors.push({ key: 'thresholds.order', message: 'thresholds must satisfy excellent >= good >= pass' })
-    for (const key of ['thresholds.excellent', 'thresholds.good', 'thresholds.pass']) delete values[key]
+  // unsorted numbers. Partial updates are checked against the current base
+  // (or the defaults when no base is supplied); one error covers the whole set
+  // and the provided threshold values are dropped.
+  if (THRESHOLD_KEYS.some((key) => typeof values[key] === 'number')) {
+    const effective = {
+      excellent:
+        typeof values['thresholds.excellent'] === 'number'
+          ? (values['thresholds.excellent'] as number)
+          : (baseThreshold(base, 'excellent') ?? DEFAULT_THRESHOLDS.excellent),
+      good:
+        typeof values['thresholds.good'] === 'number'
+          ? (values['thresholds.good'] as number)
+          : (baseThreshold(base, 'good') ?? DEFAULT_THRESHOLDS.good),
+      pass:
+        typeof values['thresholds.pass'] === 'number'
+          ? (values['thresholds.pass'] as number)
+          : (baseThreshold(base, 'pass') ?? DEFAULT_THRESHOLDS.pass),
+    }
+    if (effective.excellent < effective.good || effective.good < effective.pass) {
+      errors.push({ key: 'thresholds.order', message: 'thresholds must satisfy excellent >= good >= pass' })
+      for (const key of THRESHOLD_KEYS) delete values[key]
+    }
   }
   // Snapshot trio as one object: settings.json (or the settings API) may use
   // snapshots.latest/turns/keep, or a nested snapshots: {latest, turns, keep}

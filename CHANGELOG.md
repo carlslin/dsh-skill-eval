@@ -28,7 +28,19 @@
   trust stale bridge ports, authenticate under base-path prefixes, flush trigger
   output, escape markdown/CSV cells, validate CLI arguments/data dirs, gate all
   five bins, and scope e2e telemetry to the current run.
-- Tests: **539 passing**.
+- **Second pass.** Catalog description caps now follow the live
+  dsh-tool-skill loader config; legacy static snapshots, rejected-edit impact
+  boundaries, missing-count normalization and model breakdowns are consistent;
+  readAll has a safe own-append fast path; legacy feedback migration is exact
+  for single-message windows; partial threshold updates validate against the
+  current config; security scanning handles container fences, extra bypasses,
+  negated defensive prose, hidden-comment aggregation and large inputs;
+  noise-floor wording and unreviewed-edit accounting are honest; UI surfaces
+  partial catalog states, resets every setting, times out hung fetches, keeps
+  turn strips all-time and guards concurrent settings saves; CLI generation/
+  cookie/snapshot checks and argument parsing are stricter; reverse-proxy host
+  allowlists are configurable without weakening the default fence.
+- Tests: **582 passing**.
 
 ## 1.30.0 — Full catalog audit, content-hash versioning, model matrix & dark-mode fixes
 

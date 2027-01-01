@@ -50,13 +50,15 @@ export function buildValidity(report: ValidityInput | null | undefined, options:
     accept: number
     warn: number
     reject: number
+    unreviewed: number
     dimensions: Record<string, number>
     withHypothesis: number
   } = {
-    total: edits.length,
+    total: 0,
     accept: 0,
     warn: 0,
     reject: 0,
+    unreviewed: 0,
     dimensions: Object.create(null),
     withHypothesis: 0,
   }
@@ -64,11 +66,13 @@ export function buildValidity(report: ValidityInput | null | undefined, options:
   for (const entry of edits) {
     if (entry && entry.verdict && VERDICTS.has(entry.verdict))
       ledger[entry.verdict as 'accept' | 'warn' | 'reject'] += 1
+    else if (entry?.verdict === 'unreviewed') ledger.unreviewed += 1
     if (entry && typeof entry.dimension === 'string' && entry.dimension) {
       ledger.dimensions[entry.dimension] = (ledger.dimensions[entry.dimension] ?? 0) + 1
     }
     if (entry && entry.hypothesis) ledger.withHypothesis += 1
   }
+  ledger.total = ledger.accept + ledger.warn + ledger.reject
 
   const explorable = skills.filter((entry) => entry?.exploration).length
   const actionable = skills.filter((entry) =>
@@ -81,6 +85,8 @@ export function buildValidity(report: ValidityInput | null | undefined, options:
   if (withCI > 0) canSay.push(`95% intervals for ${withCI} skill(s) (bootstrap resamples: ${resamples ?? 'unknown'})`)
   if (ranked === false) canSay.push('at least two skills are a statistical tie')
   if (ledger.accept > 0) canSay.push(`${ledger.accept} edit(s) screened and accepted before applying`)
+  if (ledger.unreviewed > 0)
+    canSay.push(`${ledger.unreviewed} auto-detected edit(s) are unreviewed and reported separately from screened edits`)
   if (withoutCI.length > 0) {
     if (resamples === 0) {
       cannotSay.push(`${withoutCI.length} skill(s) have no interval (intervals disabled: ciResamples = 0)`)
@@ -134,6 +140,7 @@ export function buildValidity(report: ValidityInput | null | undefined, options:
   if (withCI > 0) canSayZh.push(`${withCI} 个技能的 95% 区间（bootstrap 重采样：${resamples ?? '未知'}）`)
   if (ranked === false) canSayZh.push('至少两个技能在统计上打平')
   if (ledger.accept > 0) canSayZh.push(`${ledger.accept} 项改动在应用前经过审查并被接受`)
+  if (ledger.unreviewed > 0) canSayZh.push(`${ledger.unreviewed} 项自动检测到的改动未经审查，已与已审查的改动分开报告`)
   if (withoutCI.length > 0) {
     if (resamples === 0) {
       cannotSayZh.push(`${withoutCI.length} 个技能没有区间（区间计算已关闭：ciResamples = 0）`)
@@ -195,6 +202,7 @@ export function renderValidityMarkdown(validity: ReturnType<typeof buildValidity
     }`,
     `advice: ${validity.advice.critical} critical · ${validity.advice.warning} warning · ${validity.advice.info} info`,
     `ledger: ${l.total} edit(s) screened — ${l.accept} accept · ${l.warn} warn · ${l.reject} reject` +
+      (l.unreviewed > 0 ? ` · ${l.unreviewed} unreviewed` : '') +
       (Object.keys(l.dimensions).length > 0
         ? ` · dimensions: ${Object.entries(l.dimensions)
             .map(([key, count]) => `${key}×${count}`)

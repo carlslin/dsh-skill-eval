@@ -50,15 +50,20 @@ export function parseCliArgs(
     }
     if (arg.startsWith('--') && arg.includes('=')) {
       const name = arg.slice(0, arg.indexOf('='))
-      if (flagsWithValues.includes(name)) values[name] = arg.slice(name.length + 1)
+      if (flagsWithValues.includes(name)) {
+        const value = arg.slice(name.length + 1)
+        if (!value) throw new Error(`${name} requires a value`)
+        values[name] = value
+      }
       continue
     }
     if (flagsWithValues.includes(arg)) {
       const value = args[i + 1]
-      if (value !== undefined) {
-        values[arg] = String(value)
-        i += 1
+      if (value === undefined || String(value).length === 0 || String(value).startsWith('--')) {
+        throw new Error(`${arg} requires a value`)
       }
+      values[arg] = String(value)
+      i += 1
       continue
     }
     if (arg.startsWith('--')) continue
@@ -97,9 +102,94 @@ export function sanitizeErrorText(text: unknown): string {
   return String(text ?? '').replace(/([?&]token=)[^&#\s)"'<>]*/gi, '$1<redacted>')
 }
 
-const sessionCookies = new Map<string, string>()
+interface StoredCookie {
+  name: string
+  value: string
+  path: string
+  secure: boolean
+  expiresAt: number | null
+}
 
-async function authCookieFor(base: string, timeoutMs: number): Promise<{ cleanBase: string; cookie: string | null }> {
+const sessionCookies = new Map<string, StoredCookie[]>()
+
+function defaultCookiePath(handshakePath: string): string {
+  if (!handshakePath.startsWith('/')) return '/'
+  const index = handshakePath.lastIndexOf('/')
+  if (index <= 0) return '/'
+  return handshakePath.slice(0, index)
+}
+
+function parseSetCookies(headers: Headers, handshakePath: string, now = Date.now()): StoredCookie[] {
+  const rawCookies =
+    typeof headers.getSetCookie === 'function'
+      ? headers.getSetCookie()
+      : [headers.get('set-cookie')].filter((item): item is string => Boolean(item))
+  const cookies: StoredCookie[] = []
+  for (const raw of rawCookies) {
+    const parts = String(raw).split(';')
+    const pair = (parts.shift() ?? '').trim()
+    if (!pair) continue
+    const eq = pair.indexOf('=')
+    if (eq <= 0) continue
+    const name = pair.slice(0, eq).trim()
+    const value = pair.slice(eq + 1).trim()
+    if (!name) continue
+    let pathAttr: string | null = null
+    let secure = false
+    let maxAge: number | null = null
+    let expiresHeader: number | null = null
+    for (const attr of parts) {
+      const trimmed = attr.trim()
+      if (!trimmed) continue
+      const attrEq = trimmed.indexOf('=')
+      const key = (attrEq === -1 ? trimmed : trimmed.slice(0, attrEq)).trim().toLowerCase()
+      const val = attrEq === -1 ? '' : trimmed.slice(attrEq + 1).trim()
+      if (key === 'path' && val.startsWith('/')) pathAttr = val
+      else if (key === 'secure') secure = true
+      else if (key === 'max-age') {
+        const seconds = Number(val)
+        if (Number.isFinite(seconds)) maxAge = seconds
+      } else if (key === 'expires') {
+        const parsed = Date.parse(val)
+        if (Number.isFinite(parsed)) expiresHeader = parsed
+      }
+    }
+    let expiresAt: number | null = null
+    if (maxAge !== null) expiresAt = now + maxAge * 1000
+    else if (expiresHeader !== null) expiresAt = expiresHeader
+    if (expiresAt !== null && expiresAt <= now) continue
+    cookies.push({
+      name,
+      value,
+      path: pathAttr ?? defaultCookiePath(handshakePath),
+      secure,
+      expiresAt,
+    })
+  }
+  return cookies
+}
+
+function cookiePathMatches(cookiePath: string, requestPath: string): boolean {
+  if (cookiePath === '/') return requestPath.startsWith('/')
+  if (requestPath === cookiePath) return true
+  return requestPath.startsWith(cookiePath.endsWith('/') ? cookiePath : cookiePath + '/')
+}
+
+function cookieHeaderFor(cookies: readonly StoredCookie[], target: URL, now = Date.now()): string | null {
+  const matching = cookies.filter((cookie) => {
+    if (cookie.expiresAt !== null && cookie.expiresAt <= now) return false
+    if (cookie.secure && target.protocol !== 'https:') return false
+    return cookiePathMatches(cookie.path, target.pathname)
+  })
+  if (matching.length === 0) return null
+  return matching.map((cookie) => `${cookie.name}=${cookie.value}`).join('; ')
+}
+
+async function authCookieFor(
+  base: string,
+  timeoutMs: number,
+  targetPath = '/',
+): Promise<{ cleanBase: string; cookie: string | null }> {
   let parsed: URL
   try {
     parsed = new URL(base)
@@ -107,26 +197,39 @@ async function authCookieFor(base: string, timeoutMs: number): Promise<{ cleanBa
     return { cleanBase: base, cookie: null }
   }
   const cleanBase = `${parsed.origin}${parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/$/, '')}`
-  const existing = sessionCookies.get(parsed.origin)
-  if (existing) return { cleanBase, cookie: existing }
   const token = parsed.searchParams.get('token') || process.env.DSH_WEB_TOKEN || ''
+  const cacheKey = `${cleanBase}|${token}`
+  let target: URL | null
+  try {
+    target = new URL(cleanBase + targetPath)
+  } catch {
+    target = null
+  }
+  const existing = sessionCookies.get(cacheKey)
+  if (existing) {
+    const header = target ? cookieHeaderFor(existing, target) : null
+    if (header) return { cleanBase, cookie: header }
+    const now = Date.now()
+    const live = existing.some((cookie) => cookie.expiresAt === null || cookie.expiresAt > now)
+    if (live) return { cleanBase, cookie: null }
+    sessionCookies.delete(cacheKey)
+  }
   if (!token) return { cleanBase, cookie: null }
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
     const handshakeUrl = `${cleanBase}/?token=${encodeURIComponent(token)}`
     const response = await fetch(handshakeUrl, { redirect: 'manual', signal: controller.signal })
-    const rawCookies =
-      typeof response.headers.getSetCookie === 'function'
-        ? response.headers.getSetCookie()
-        : [response.headers.get('set-cookie')].filter((item): item is string => Boolean(item))
-    const cookie = rawCookies
-      .map((item) => item.split(';')[0])
-      .filter(Boolean)
-      .join('; ')
-    if (cookie) {
-      sessionCookies.set(parsed.origin, cookie)
-      return { cleanBase, cookie }
+    let handshakePath = '/'
+    try {
+      handshakePath = new URL(handshakeUrl).pathname
+    } catch {
+      handshakePath = '/'
+    }
+    const cookies = parseSetCookies(response.headers, handshakePath)
+    if (cookies.length > 0) {
+      sessionCookies.set(cacheKey, cookies)
+      return { cleanBase, cookie: target ? cookieHeaderFor(cookies, target) : null }
     }
   } catch {
     // fall through without cookie; the subsequent GET will report the HTTP error
@@ -147,7 +250,7 @@ export async function httpGet(
   pathname: string,
   { expectType, timeoutMs = 5000 }: { expectType?: string; timeoutMs?: number } = {},
 ): Promise<{ body: string; type: string }> {
-  const { cleanBase, cookie } = await authCookieFor(base, timeoutMs)
+  const { cleanBase, cookie } = await authCookieFor(base, timeoutMs, pathname)
   const url = cleanBase + pathname
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
