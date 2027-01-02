@@ -252,8 +252,10 @@ function SettingsForm(props: { webOpen?: boolean; inDialog?: boolean }) {
     redactCorrections: false,
     promptHint: true,
   }
-  const FAST_PRESET: Record<string, unknown> = { minSamples: 2, adviceNoiseFloor: false }
-  const PRIVACY_PRESET: Record<string, unknown> = { redactCorrections: true, promptHint: false }
+  // Each preset is a complete profile over the shared preset fields, so
+  // choosing one replaces the others' values instead of layering stale state.
+  const FAST_PRESET: Record<string, unknown> = { ...DEFAULT_PRESET, minSamples: 2, adviceNoiseFloor: false }
+  const PRIVACY_PRESET: Record<string, unknown> = { ...DEFAULT_PRESET, redactCorrections: true }
   const weightSum = ['static', 'reliability', 'effectiveness', 'efficiency'].reduce(
     (total, key) => total + Math.max(0, Number(values['weights.' + key]) || 0),
     0,

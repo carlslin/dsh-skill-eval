@@ -1784,6 +1784,74 @@ test('settings presets mark unsaved changes and saving refreshes the board', asy
   )
 })
 
+test('presets are mutually exclusive, cover the full preset field set, and keep promptHint for privacy', async () => {
+  const baseValues: Record<string, unknown> = { ...ALL_SETTINGS_DEFAULTS, pruneMinLoads: 6 }
+  const settings = {
+    fields: SETTINGS_FIELDS.map((field) => ({ ...field, value: baseValues[field.key] })),
+    values: baseValues,
+  }
+  let posted: Record<string, unknown> | null = null
+  const { window, registrations, React } = await mountClient({
+    settings,
+    fetch: (url: string, init?: RequestInit, method?: string) => {
+      if (url.includes('/settings')) {
+        if (method === 'POST') {
+          posted = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+          return Promise.resolve(jsonResponse({ saved: true, errors: [], values: posted }))
+        }
+        return Promise.resolve(jsonResponse(settings))
+      }
+      return Promise.resolve(jsonResponse(REPORT))
+    },
+  })
+  const Config = registrations.find((item) => item.registration.name === 'plugins.bundle.config').Component
+  const { host, root } = createHost(window, { height: '800px' })
+  try {
+    await act(async () => {
+      root.render(React.createElement(Config, { view: 'page' }))
+    })
+    assert.ok(await waitFor(() => Boolean(host.querySelector('.sev-presets')), 500), 'settings loaded')
+    const chip = (label: string) =>
+      [...host.querySelectorAll('.sev-presets .sev-chip')].find((node) => (node.textContent || '').includes(label)) as
+        HTMLButtonElement | undefined
+    const defaults = chip('默认稳健')
+    const fast = chip('快速迭代')
+    const privacy = chip('隐私优先')
+    assert.ok(defaults && fast && privacy, 'all three preset chips exist')
+    assert.ok(defaults.classList.contains('sev-chip--on'), 'defaults preset matches the starting values')
+
+    await act(async () => {
+      fast.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    })
+    assert.ok(fast.classList.contains('sev-chip--on'), 'fast preset becomes active')
+    assert.equal(defaults.classList.contains('sev-chip--on'), false, 'defaults preset deactivates')
+    assert.equal(privacy.classList.contains('sev-chip--on'), false, 'privacy preset stays inactive')
+
+    await act(async () => {
+      privacy.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    })
+    assert.ok(privacy.classList.contains('sev-chip--on'), 'privacy preset becomes active')
+    assert.equal(fast.classList.contains('sev-chip--on'), false, 'fast preset must deactivate when privacy is chosen')
+    assert.equal(defaults.classList.contains('sev-chip--on'), false, 'defaults preset stays inactive')
+
+    const save = [...host.querySelectorAll('button')].find((node) => /保存|Save/.test(node.textContent || ''))
+    assert.ok(save, 'save button exists')
+    await act(async () => {
+      save.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    })
+    assert.ok(await waitFor(() => posted !== null, 500), 'save posted the preset values')
+    assert.deepEqual(
+      posted,
+      { ...ALL_SETTINGS_DEFAULTS, redactCorrections: true, pruneMinLoads: 6 },
+      'privacy preset keeps promptHint on, resets fast values, and preserves unrelated settings',
+    )
+  } finally {
+    await act(async () => {
+      root.unmount()
+    })
+  }
+})
+
 test('board CSS avoids duplicate card/grade definitions, wraps inner layout, and keeps tabs unwrapped', async () => {
   const { window, registrations, React } = await mountClient()
   const Panel = registrations.find((item) => item.registration.name === 'main').Component
