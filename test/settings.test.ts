@@ -22,6 +22,7 @@ import {
   UNIT_ZH,
   unitLabel,
 } from '../src/lib/settings.ts'
+import { withFileLock } from '../src/lib/store.ts'
 
 test('submitted values are validated against the field bounds', () => {
   const { values, errors } = normalizeSettings({
@@ -489,5 +490,43 @@ test('SETTINGS_FIELDS carries canonical defaults and commitSettings validates an
     assert.equal(persisted.minSamples, 6)
   } finally {
     await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('settings commits for different data directories do not block each other', async () => {
+  const dirA = await mkdtemp(path.join(tmpdir(), 'sev-commit-a-'))
+  const dirB = await mkdtemp(path.join(tmpdir(), 'sev-commit-b-'))
+  let releaseLock!: () => void
+  let lockHeld!: () => void
+  const held = new Promise<void>((resolve) => {
+    releaseLock = resolve
+  })
+  const locked = new Promise<void>((resolve) => {
+    lockHeld = resolve
+  })
+  const lockTask = withFileLock(path.join(dirA, 'settings.json.lock'), async () => {
+    lockHeld()
+    await held
+  })
+  await locked
+  const weights = { static: 30, reliability: 25, effectiveness: 30, efficiency: 15 }
+  const configA: Record<string, unknown> = { weights, minSamples: 3 }
+  const configB: Record<string, unknown> = { weights, minSamples: 3 }
+  const commitA = commitSettings({ settingsDir: dirA, input: { minSamples: 4 }, config: configA })
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    const resultB = await Promise.race([
+      commitSettings({ settingsDir: dirB, input: { minSamples: 5 }, config: configB }),
+      new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), 300)),
+    ])
+    if (resultB === 'timeout') assert.fail('a locked data directory must not stall another directory')
+    assert.equal(resultB.saved, true)
+    assert.equal(configB.minSamples, 5)
+  } finally {
+    releaseLock()
+    await commitA
+    await lockTask
+    await rm(dirA, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    await rm(dirB, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
   }
 })

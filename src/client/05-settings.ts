@@ -3,6 +3,41 @@
 const unitLabel = (unit: string | undefined, lang: string, unitZh?: string) =>
   !unit ? '' : lang === 'zh' ? unitZh || unit : unit
 
+/** Shipped defaults fallback for older generations whose payload omits field.default. */
+const FALLBACK_SETTINGS_DEFAULTS: Record<string, unknown> = {
+  'weights.static': 30,
+  'weights.reliability': 25,
+  'weights.effectiveness': 30,
+  'weights.efficiency': 15,
+  'thresholds.excellent': 90,
+  'thresholds.good': 80,
+  'thresholds.pass': 70,
+  minSamples: 3,
+  windowToolCalls: 12,
+  windowTtlMs: 1_800_000,
+  maxAdvice: 3,
+  ciResamples: 200,
+  tokenBudgetPerLoad: 20_000,
+  cacheReadWeight: 0,
+  pruneMinLoads: 12,
+  pruneMaxScore: 60,
+  editBudgetMax: 4,
+  editBudgetMin: 1,
+  editBudgetHorizon: 6,
+  noveltyWindow: 2,
+  mcpErrorRatePercent: 20,
+  mcpToolErrorRatePercent: 30,
+  mcpP95Ms: 3000,
+  mcpToolP95Ms: 5000,
+  adviceNoiseFloor: true,
+  redactCorrections: false,
+  countTokens: true,
+  promptHint: true,
+  reportOnTurnEnd: true,
+  turnReports: true,
+  turnReportsKeep: 50,
+}
+
 const settingsStore = createStore<{
   loading: boolean
   saving: boolean
@@ -395,7 +430,7 @@ function SettingsForm(props: { webOpen?: boolean; inDialog?: boolean }) {
             className: 'sev-btn',
             disabled: state.saving,
             onClick: () => {
-              const defaults: Record<string, unknown> = {}
+              const defaults: Record<string, unknown> = { ...FALLBACK_SETTINGS_DEFAULTS }
               for (const field of data?.fields ?? []) {
                 if (field && field.default !== undefined) defaults[field.key] = field.default
               }

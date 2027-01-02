@@ -8,7 +8,7 @@
 import { gradeOf } from './score.ts'
 import { hashSeed } from './random.ts'
 import { bootstrapCI, type Interval95 } from './stats.ts'
-import { projectActiveEvents } from './store.ts'
+import { invocationKeyFor, projectActiveEvents } from './store.ts'
 import type { Stats } from './score.ts'
 import type { StoredRecord, Thresholds } from './types.ts'
 
@@ -98,9 +98,15 @@ export function turnLoads(records: readonly StoredRecord[]) {
     { sessionId: string; turn: number; skills: string[]; firstAt: number; lastAt: number }
   >()
   const { activeLoads } = projectActiveEvents(records)
+  const seenInvocations = new Set<string>()
   for (const record of activeLoads) {
     if (typeof record.sessionId !== 'string') continue
     if (typeof record.turn !== 'number' || typeof record.skill !== 'string') continue
+    if (record.via === 'invocation') {
+      const invocation = invocationKeyFor(record)
+      if (seenInvocations.has(invocation)) continue
+      seenInvocations.add(invocation)
+    }
     const key = `${record.sessionId}#${record.turn}`
     const entry = byTurn.get(key) ?? {
       sessionId: record.sessionId,
@@ -220,7 +226,8 @@ export function runsOf(
 ) {
   const bySession = new Map<string, Run>()
   const windowsBySession = new Map<string, Map<string, StoredRecord>>()
-  const { activeLoads, activeWindows } = projectActiveEvents(records)
+  const { activeEvents } = projectActiveEvents(records)
+  const seenInvocations = new Set<string>()
   const touch = (sessionId: unknown) => {
     if (typeof sessionId !== 'string' || sessionId.length === 0) return null
     let run = bySession.get(sessionId)
@@ -245,24 +252,29 @@ export function runsOf(
     }
     return run
   }
-  for (const record of activeLoads) {
+  for (const record of activeEvents) {
     if (typeof record.sessionId !== 'string' || record.sessionId.length === 0) continue
-    const run = touch(record.sessionId)
-    if (!run) continue
-    run.loads += 1
-    if (record.skill && !run.skills.includes(record.skill)) run.skills.push(record.skill)
-    run.firstAt = run.firstAt === null ? record.at : Math.min(run.firstAt, record.at)
-    run.lastAt = run.lastAt === null ? record.at : Math.max(run.lastAt, record.at)
-  }
-  for (const record of activeWindows) {
-    if (typeof record.sessionId !== 'string' || record.sessionId.length === 0) continue
-    touch(record.sessionId)
-    const bucket = windowsBySession.get(record.sessionId) ?? new Map<string, StoredRecord>()
-    // One window is persisted at turn end and again when it closes: keep the
-    // latest record per windowId so run counters and a bootstrap draw count
-    // it once.
-    bucket.set(record.windowId ?? `${record.at}:${bucket.size}`, record)
-    windowsBySession.set(record.sessionId, bucket)
+    if (record.t === 'skill') {
+      if (record.via === 'invocation') {
+        const key = invocationKeyFor(record)
+        if (seenInvocations.has(key)) continue
+        seenInvocations.add(key)
+      }
+      const run = touch(record.sessionId)
+      if (!run) continue
+      run.loads += 1
+      if (record.skill && !run.skills.includes(record.skill)) run.skills.push(record.skill)
+      run.firstAt = run.firstAt === null ? record.at : Math.min(run.firstAt, record.at)
+      run.lastAt = run.lastAt === null ? record.at : Math.max(run.lastAt, record.at)
+    } else if (record.t === 'window') {
+      touch(record.sessionId)
+      const bucket = windowsBySession.get(record.sessionId) ?? new Map<string, StoredRecord>()
+      // One window is persisted at turn end and again when it closes: keep the
+      // latest record per windowId so run counters and a bootstrap draw count
+      // it once.
+      bucket.set(record.windowId ?? `${record.at}:${bucket.size}`, record)
+      windowsBySession.set(record.sessionId, bucket)
+    }
   }
   // Sum the deduplicated, latest-per-window records, not every cumulative
   // snapshot the recorder wrote.

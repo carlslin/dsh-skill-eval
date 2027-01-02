@@ -3535,3 +3535,59 @@ test('exportCsvFromReport neutralizes spreadsheet formula injection prefixes', a
     globalThis.URL.revokeObjectURL = origRevokeObjectURL
   }
 })
+
+test('Reset defaults falls back when an older settings payload omits field.default', async () => {
+  const modifiedValues = Object.fromEntries(
+    SETTINGS_FIELDS.map((field) => [
+      field.key,
+      field.type === 'boolean' ? !ALL_SETTINGS_DEFAULTS[field.key] : Number(ALL_SETTINGS_DEFAULTS[field.key]) + 1,
+    ]),
+  )
+  const legacySettings = {
+    fields: SETTINGS_FIELDS.map((field) => {
+      const { default: _default, ...legacyField } = field
+      return { ...legacyField, value: modifiedValues[field.key] }
+    }),
+    values: modifiedValues,
+  }
+  let posted: Record<string, unknown> | null = null
+  const { window, registrations, React } = await mountClient({
+    settings: legacySettings,
+    fetch: (url: string, init?: RequestInit, method?: string) => {
+      if (url.includes('/settings')) {
+        if (method === 'POST') {
+          posted = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+          return Promise.resolve(jsonResponse({ saved: true, errors: [], values: posted }))
+        }
+        return Promise.resolve(jsonResponse(legacySettings))
+      }
+      return Promise.resolve(jsonResponse(REPORT))
+    },
+  })
+  const Config = registrations.find((item) => item.registration.name === 'plugins.bundle.config').Component
+  const { host, root } = createHost(window, { height: '800px' })
+  try {
+    await act(async () => {
+      root.render(React.createElement(Config, { view: 'page' }))
+    })
+    assert.ok(await waitFor(() => Boolean(host.querySelector('.sev-presets')), 500), 'settings loaded')
+    const reset = [...host.querySelectorAll('button')].find((node) =>
+      /恢复默认|Reset defaults/.test(node.textContent || ''),
+    )
+    assert.ok(reset, 'reset defaults button exists')
+    await act(async () => {
+      reset.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    })
+    const save = [...host.querySelectorAll('button')].find((node) => /保存|Save/.test(node.textContent || ''))
+    assert.ok(save, 'save button exists')
+    await act(async () => {
+      save.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    })
+    assert.ok(await waitFor(() => posted !== null, 500), 'save posted the reset values')
+    assert.deepEqual(posted, ALL_SETTINGS_DEFAULTS)
+  } finally {
+    await act(async () => {
+      root.unmount()
+    })
+  }
+})

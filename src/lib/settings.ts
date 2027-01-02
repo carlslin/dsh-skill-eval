@@ -645,11 +645,12 @@ export async function loadSettings(dataDir: unknown): Promise<Record<string, unk
   }
 }
 
-let saveQueue: Promise<unknown> = Promise.resolve()
+const saveQueues = new Map<string, Promise<unknown>>()
 
 function enqueueSettingsWrite(dataDir: string, resolveValues: () => unknown): Promise<string> {
   const file = path.join(dataDir, 'settings.json')
-  const job = saveQueue.then(async () => {
+  const previous = saveQueues.get(dataDir) ?? Promise.resolve()
+  const job = previous.then(async () => {
     await ensurePrivateDir(dataDir)
     // Cross-process lock wraps the whole read-modify-write so two hosts sharing
     // one data directory never clobber each other's settings.
@@ -659,7 +660,11 @@ function enqueueSettingsWrite(dataDir: string, resolveValues: () => unknown): Pr
       return file
     })
   })
-  saveQueue = job.catch(() => {})
+  const tail = job.catch(() => {})
+  saveQueues.set(dataDir, tail)
+  void tail.finally(() => {
+    if (saveQueues.get(dataDir) === tail) saveQueues.delete(dataDir)
+  })
   return job
 }
 
@@ -787,11 +792,14 @@ export function buildSettingsPayload<T extends { key: string; label?: string; de
   }
 }
 
-let commitQueue: Promise<void> = Promise.resolve()
+const dirCommitQueues = new Map<string, Promise<void>>()
+const objectCommitQueues = new WeakMap<object, Promise<void>>()
 
 /**
  * Validate, persist, and apply one settings submission as a single serialized
- * transaction so concurrent HTML form and JSON saves cannot race on `config`.
+ * transaction so concurrent HTML form and JSON saves for the same directory
+ * cannot race on `config`. Different data directories must not block each
+ * other; in-memory instances without a directory serialize by config object.
  */
 export async function commitSettings({
   settingsDir,
@@ -804,11 +812,15 @@ export async function commitSettings({
   config: Record<string, unknown>
   onApplied?: () => void
 }): Promise<{ saved: true; errors: [] } | { saved: false; errors: Array<{ key: string; message: string }> }> {
-  const previous = commitQueue
+  const previous = settingsDir
+    ? (dirCommitQueues.get(settingsDir) ?? Promise.resolve())
+    : (objectCommitQueues.get(config) ?? Promise.resolve())
   let release!: () => void
-  commitQueue = new Promise<void>((resolve) => {
+  const current = new Promise<void>((resolve) => {
     release = resolve
   })
+  if (settingsDir) dirCommitQueues.set(settingsDir, current)
+  else objectCommitQueues.set(config, current)
   await previous
   try {
     const { values, errors } = normalizeSettings(input, config)
@@ -821,6 +833,7 @@ export async function commitSettings({
     return { saved: true, errors: [] }
   } finally {
     release()
+    if (settingsDir && dirCommitQueues.get(settingsDir) === current) dirCommitQueues.delete(settingsDir)
   }
 }
 

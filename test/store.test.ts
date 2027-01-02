@@ -562,7 +562,7 @@ test('foldSamples, turnLoads, and runsOf agree on invocation dedupe key and rese
   ]
   const folded = foldSamples(records)
   const foldedLoads = folded.reduce((sum, g) => sum + g.samples.length, 0)
-  const turns = turnLoads(records)
+  const turns = turnLoads(records).sort((a, b) => a.sessionId.localeCompare(b.sessionId))
   const turnSkills = turns.reduce((sum, t) => sum + t.skills.length, 0)
   const runs = runsOf(records, new Map(), { excellent: 90, good: 80, pass: 70 }, 3, 0)
 
@@ -570,4 +570,70 @@ test('foldSamples, turnLoads, and runsOf agree on invocation dedupe key and rese
   assert.equal(turnSkills, 1, 'turnLoads agrees with foldSamples on invocation dedupe')
   assert.equal(runs[0]?.loads, 1, 'runsOf must agree with foldSamples on invocation dedupe key')
   assert.equal(runs[0]?.closed, 1, 'runsOf excludes windows belonging to pre-reset loads')
+})
+
+test('incomplete invocation records never consume the dedupe key of a later valid record', () => {
+  const records = [
+    {
+      t: 'skill',
+      at: 1,
+      sessionId: 's1',
+      callId: 'm1',
+      skill: 'alpha',
+      via: 'invocation',
+      ok: true,
+      windowId: 'inv:s1:m1',
+    },
+    {
+      t: 'skill',
+      at: 2,
+      sessionId: 's1',
+      callId: 'm1',
+      skill: 'alpha',
+      via: 'invocation',
+      turn: 1,
+      ok: true,
+      windowId: 'inv:s1:m1',
+    },
+    { t: 'skill', at: 3, sessionId: 's2', callId: 'm2', via: 'invocation', ok: true },
+    {
+      t: 'skill',
+      at: 4,
+      sessionId: 's2',
+      callId: 'm2',
+      skill: 'beta',
+      via: 'invocation',
+      turn: 2,
+      ok: true,
+      windowId: 'inv:s2:m2',
+    },
+  ]
+
+  const turns = turnLoads(records)
+    .slice()
+    .sort((a, b) => a.sessionId.localeCompare(b.sessionId))
+  assert.deepEqual(
+    turns.map((turn) => [turn.sessionId, turn.turn, turn.skills]),
+    [
+      ['s1', 1, ['alpha']],
+      ['s2', 2, ['beta']],
+    ],
+    'a record without turn/skill must not shadow the later complete invocation',
+  )
+
+  const folded = foldSamples(records)
+  const foldedSkills = folded.map((group) => group.skill).sort()
+  assert.deepEqual(foldedSkills, ['alpha', 'beta'], 'foldSamples still keeps one valid load per invocation')
+})
+
+test('runsOf keeps record-stream order when sessions tie on lastAt', () => {
+  const records = [
+    { t: 'window', at: 5, sessionId: 's1', skill: 'alpha', windowId: 'w1', toolCalls: 0, errors: 0 },
+    { t: 'skill', at: 5, sessionId: 's2', callId: 'c1', skill: 'beta', ok: true, windowId: 'w2' },
+  ]
+  const runs = runsOf(records, new Map(), { excellent: 90, good: 80, pass: 70 }, 3, 0)
+  assert.deepEqual(
+    runs.map((run) => run.sessionId),
+    ['s1', 's2'],
+  )
 })

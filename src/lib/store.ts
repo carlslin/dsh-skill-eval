@@ -740,20 +740,28 @@ export function windowIdFor(sessionId: string, callId: unknown, via: 'invocation
   return via === 'invocation' ? `inv:${sessionId}:${id}` : `${sessionId}:${id}`
 }
 
+/** Canonical invocation dedupe key shared by foldSamples, turnLoads, and runsOf. */
+export function invocationKeyFor(record: { sessionId?: unknown; callId?: unknown }): string {
+  return `${record.sessionId ?? ''}|${record.callId ?? ''}`
+}
+
 export interface ActiveEventProjection {
   resetIndex: Map<string, number>
   excludedWindowIds: Set<string>
   excludedWindowIdsOnly: Set<string>
   activeLoads: StoredRecord[]
   activeWindows: StoredRecord[]
+  activeEvents: StoredRecord[]
   latestWindowById: Map<string, StoredRecord>
   isExcludedLoad: (record: StoredRecord, index: number) => boolean
   isExcludedWindow: (record: StoredRecord, index: number) => boolean
 }
 
 /**
- * Single owner of reset-marker exclusion, invocation deduplication, and
- * latest-per-windowId projection across foldSamples, turnLoads, and runsOf.
+ * Single owner of reset-marker exclusion and latest-per-windowId projection
+ * across foldSamples, turnLoads, and runsOf. Invocation deduplication stays at
+ * each consumer after its own field validation, so an incomplete record never
+ * consumes the key of a later valid one.
  */
 export function projectActiveEvents(records: readonly StoredRecord[]): ActiveEventProjection {
   // Reset markers are append-only ledger entries: use their position in the
@@ -807,27 +815,21 @@ export function projectActiveEvents(records: readonly StoredRecord[]): ActiveEve
 
   const activeLoads: StoredRecord[] = []
   const activeWindows: StoredRecord[] = []
+  const activeEvents: StoredRecord[] = []
   const latestWindowById = new Map<string, StoredRecord>()
-  // A hot reload drops the recorder's in-memory invocation dedupe, so the same
-  // injected /skill-name message can be recorded twice. Collapse it here on
-  // the durable read path (same session + message id + invocation origin).
-  const seenInvocations = new Set<string>()
 
   for (let index = 0; index < records.length; index += 1) {
     const record = records[index]
     if (!record || typeof record !== 'object') continue
     if (record.t === 'skill') {
       if (isExcludedLoad(record, index)) continue
-      if (record.via === 'invocation') {
-        const key = `${record.sessionId ?? ''}|${record.callId ?? ''}`
-        if (seenInvocations.has(key)) continue
-        seenInvocations.add(key)
-      }
       activeLoads.push(record)
+      activeEvents.push(record)
     } else if (record.t === 'window') {
       if (typeof record.windowId === 'string') latestWindowById.set(record.windowId, record)
       if (isExcludedWindow(record, index)) continue
       activeWindows.push(record)
+      activeEvents.push(record)
     }
   }
 
@@ -837,6 +839,7 @@ export function projectActiveEvents(records: readonly StoredRecord[]): ActiveEve
     excludedWindowIdsOnly,
     activeLoads,
     activeWindows,
+    activeEvents,
     latestWindowById,
     isExcludedLoad,
     isExcludedWindow,
@@ -846,8 +849,17 @@ export function projectActiveEvents(records: readonly StoredRecord[]): ActiveEve
 export function foldSamples(records: readonly StoredRecord[]) {
   const { activeLoads, latestWindowById } = projectActiveEvents(records)
   const bySkill = new Map<string, { skill: string; samples: FoldedSample[]; firstAt: number; lastAt: number }>()
+  // A hot reload drops the recorder's in-memory invocation dedupe, so the same
+  // injected /skill-name message can be recorded twice. Collapse it here after
+  // the record is known to carry a usable skill name.
+  const seenInvocations = new Set<string>()
   for (const r of activeLoads) {
     if (typeof r.skill !== 'string') continue
+    if (r.via === 'invocation') {
+      const key = invocationKeyFor(r)
+      if (seenInvocations.has(key)) continue
+      seenInvocations.add(key)
+    }
     const entry = bySkill.get(r.skill) ?? { skill: r.skill, samples: [], firstAt: r.at, lastAt: r.at }
     const window = r.windowId ? latestWindowById.get(r.windowId) : undefined
     // Cross-skill windowId collision (invocation id vs tool callId) must not
