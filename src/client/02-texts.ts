@@ -143,6 +143,13 @@ const TEXTS = {
     presetDefault: '默认稳健',
     presetFast: '快速迭代',
     presetPrivacy: '隐私优先',
+    presetHintDefault:
+      '默认稳健：恢复默认权重与阈值，minSamples=3，开启建议噪声门槛，不脱敏并保留技能评测提示。点击“保存”后生效。',
+    presetHintFast:
+      '快速迭代：默认权重与阈值，minSamples=2 并关闭建议噪声门槛，更早给出评分与建议；不脱敏并保留技能评测提示。点击“保存”后生效。',
+    presetHintPrivacy: '隐私优先：默认权重与阈值，开启纠错与反馈文本脱敏；保留技能评测提示。点击“保存”后生效。',
+    presetHintCustom:
+      '自定义配置：当前值不属于任何预设。选择预设会覆盖相关的评分、样本、脱敏与提示设置；点击“保存”后生效。',
     resetDefaults: '恢复默认',
     unsavedChanges: '有未保存修改',
     weightPreview: '当前归一化权重',
@@ -388,6 +395,14 @@ const TEXTS = {
     presetDefault: 'Default',
     presetFast: 'Fast iteration',
     presetPrivacy: 'Privacy first',
+    presetHintDefault:
+      'Default: restores default weights and thresholds, minSamples=3, noise floor on, no redaction, and keeps the skill-eval prompt. Click Save to apply.',
+    presetHintFast:
+      'Fast iteration: default weights and thresholds with minSamples=2 and the advice noise floor off, so scores and fixes appear sooner; no redaction, prompt kept. Click Save to apply.',
+    presetHintPrivacy:
+      'Privacy first: default weights and thresholds with correction and feedback text redaction; the skill-eval prompt stays on. Click Save to apply.',
+    presetHintCustom:
+      'Custom settings: current values match no preset. Choosing a preset replaces the related scoring, sampling, redaction and prompt fields; click Save to apply.',
     resetDefaults: 'Reset defaults',
     unsavedChanges: 'Unsaved changes',
     weightPreview: 'Normalized weights',

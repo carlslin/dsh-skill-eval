@@ -256,6 +256,13 @@ function SettingsForm(props: { webOpen?: boolean; inDialog?: boolean }) {
   // choosing one replaces the others' values instead of layering stale state.
   const FAST_PRESET: Record<string, unknown> = { ...DEFAULT_PRESET, minSamples: 2, adviceNoiseFloor: false }
   const PRIVACY_PRESET: Record<string, unknown> = { ...DEFAULT_PRESET, redactCorrections: true }
+  const presetHint = matchesPreset(DEFAULT_PRESET)
+    ? t.presetHintDefault
+    : matchesPreset(FAST_PRESET)
+      ? t.presetHintFast
+      : matchesPreset(PRIVACY_PRESET)
+        ? t.presetHintPrivacy
+        : t.presetHintCustom
   const weightSum = ['static', 'reliability', 'effectiveness', 'efficiency'].reduce(
     (total, key) => total + Math.max(0, Number(values['weights.' + key]) || 0),
     0,
@@ -329,6 +336,7 @@ function SettingsForm(props: { webOpen?: boolean; inDialog?: boolean }) {
           type: 'button',
           className: 'sev-chip' + (matchesPreset(DEFAULT_PRESET) ? ' sev-chip--on' : ''),
           'aria-pressed': matchesPreset(DEFAULT_PRESET),
+          title: t.presetHintDefault,
           disabled: state.saving,
           onClick: () => applyPreset(DEFAULT_PRESET),
         },
@@ -340,6 +348,7 @@ function SettingsForm(props: { webOpen?: boolean; inDialog?: boolean }) {
           type: 'button',
           className: 'sev-chip' + (matchesPreset(FAST_PRESET) ? ' sev-chip--on' : ''),
           'aria-pressed': matchesPreset(FAST_PRESET),
+          title: t.presetHintFast,
           disabled: state.saving,
           onClick: () => applyPreset(FAST_PRESET),
         },
@@ -351,12 +360,14 @@ function SettingsForm(props: { webOpen?: boolean; inDialog?: boolean }) {
           type: 'button',
           className: 'sev-chip' + (matchesPreset(PRIVACY_PRESET) ? ' sev-chip--on' : ''),
           'aria-pressed': matchesPreset(PRIVACY_PRESET),
+          title: t.presetHintPrivacy,
           disabled: state.saving,
           onClick: () => applyPreset(PRIVACY_PRESET),
         },
         t.presetPrivacy,
       ),
     ),
+    h('div', { className: 'sev-preset-hint' }, presetHint),
     groups.map((group) =>
       h(
         'div',

@@ -180,6 +180,7 @@ const STYLES = [
   '.sev-select{height:30px;padding:0 8px;border:1px solid var(--dsw-alias-border-l2, #e4e4e7);border-radius:6px;background:var(--dsw-alias-bg-layer-1, #ffffff);color:var(--dsw-alias-label-primary, #18181b);font:inherit;font-size:12px;cursor:pointer}',
   '.sev-select:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary, #4d6bfe);outline-offset:1px}',
   '.sev-presets{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:2px 0 4px;font-size:12px}',
+  '.sev-preset-hint{font-size:11.5px;line-height:1.45;color:var(--dsw-alias-label-secondary, #52525b);padding:0 0 4px}',
   '.sev-weight-preview{font-size:11.5px;color:var(--dsw-alias-label-secondary, #52525b);padding:2px 0 6px;font-variant-numeric:tabular-nums}',
   '.sev-unsaved{font-size:12px;color:var(--dsw-alias-state-warn-primary, #d97706);font-weight:500}',
   '.sev-tr--click{cursor:pointer;transition:background .12s}',

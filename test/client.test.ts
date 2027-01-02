@@ -1819,6 +1819,12 @@ test('presets are mutually exclusive, cover the full preset field set, and keep 
     const privacy = chip('隐私优先')
     assert.ok(defaults && fast && privacy, 'all three preset chips exist')
     assert.ok(defaults.classList.contains('sev-chip--on'), 'defaults preset matches the starting values')
+    assert.match(
+      host.querySelector('.sev-preset-hint')?.textContent || '',
+      /恢复默认权重与阈值.*保存.*后生效/,
+      'visible hint explains the active preset and that saving is required',
+    )
+    assert.match(defaults.getAttribute('title') || '', /默认稳健/, 'preset chip carries an explanatory tooltip')
 
     await act(async () => {
       fast.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
@@ -1826,6 +1832,11 @@ test('presets are mutually exclusive, cover the full preset field set, and keep 
     assert.ok(fast.classList.contains('sev-chip--on'), 'fast preset becomes active')
     assert.equal(defaults.classList.contains('sev-chip--on'), false, 'defaults preset deactivates')
     assert.equal(privacy.classList.contains('sev-chip--on'), false, 'privacy preset stays inactive')
+    assert.match(
+      host.querySelector('.sev-preset-hint')?.textContent || '',
+      /minSamples=2/,
+      'preset hint changes with the selected preset',
+    )
 
     await act(async () => {
       privacy.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
@@ -1833,6 +1844,11 @@ test('presets are mutually exclusive, cover the full preset field set, and keep 
     assert.ok(privacy.classList.contains('sev-chip--on'), 'privacy preset becomes active')
     assert.equal(fast.classList.contains('sev-chip--on'), false, 'fast preset must deactivate when privacy is chosen')
     assert.equal(defaults.classList.contains('sev-chip--on'), false, 'defaults preset stays inactive')
+    assert.match(
+      host.querySelector('.sev-preset-hint')?.textContent || '',
+      /脱敏.*保留技能评测提示.*保存.*后生效/,
+      'privacy hint states the redaction scope and that the prompt hint stays on',
+    )
 
     const save = [...host.querySelectorAll('button')].find((node) => /保存|Save/.test(node.textContent || ''))
     assert.ok(save, 'save button exists')
