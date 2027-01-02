@@ -40,7 +40,19 @@
   turn strips all-time and guards concurrent settings saves; CLI generation/
   cookie/snapshot checks and argument parsing are stricter; reverse-proxy host
   allowlists are configurable without weakening the default fence.
-- Tests: **582 passing**.
+- **DSH contracts & review fixes.** Moved `engines.dsh` to top level and
+  dropped `dsh.client.immediately`; fixed `agent/pre-step` waterfall
+  delegation, `agent/request-finish` support, `workingDirectory`/
+  `execHostPolicy` skill lookup, explicit Inspect/snapshot agent scopes, all
+  six effect disposers, prefix-route `trustedRead`, live recorder `cfg`
+  updates, `/skill-name` `inv:` window joining, feedback session preservation,
+  store cache coherency, settings/polling deadlocks, focus-trap `tabindex`,
+  security scanner bypasses, and acceptance/CLI edge cases.
+- **Explicit legacy profile migration.** Added non-destructive
+  `dsh-skill-eval-migrate` CLI, `/skill-eval migrate [--dry-run]` command,
+  startup warning, and empty-board hint when an empty non-default profile sees
+  legacy telemetry in sibling `default/`.
+- Tests: **639 passing**.
 
 ## 1.30.0 — Full catalog audit, content-hash versioning, model matrix & dark-mode fixes
 

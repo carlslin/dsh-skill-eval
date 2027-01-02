@@ -5,6 +5,7 @@
  */
 import path from 'node:path'
 import { checkInProcessReport } from './accept.ts'
+import { migrateProfileData, renderMigrationSummary } from './migrate.ts'
 import { acceptanceFiles, renderAcceptance, runReport, type ReportDiagnostics } from './tools.ts'
 import { SETTINGS_FILE } from './settings.ts'
 import { suggestTriggerCases } from './trigger.ts'
@@ -18,6 +19,7 @@ export interface CommandDeps {
   manifestUrl: () => URL
   moduleVersion: string | null
   diagnostics: ReportDiagnostics
+  onMigrated?: () => void
 }
 
 export interface CommandResult {
@@ -35,6 +37,9 @@ export function parseSkillEvalInput(rawInput: string): { keyword: string; rest: 
   }
   if (keyword.startsWith('loop ') || keyword.startsWith('loop\t')) {
     return { keyword: 'loop', rest: target.slice(4).trim(), target }
+  }
+  if (keyword.startsWith('migrate ') || keyword.startsWith('migrate\t')) {
+    return { keyword: 'migrate', rest: target.slice(7).trim(), target }
   }
   return { keyword, rest: '', target }
 }
@@ -73,6 +78,7 @@ export async function handleSkillEvalCommand(
           '- `/skill-eval impact <skill>` — before/after edit impact',
           '- `/skill-eval trigger-draft` — starter trigger-audit cases JSON',
           '- `/skill-eval reset <skill>` — append a reset marker (excludes older loads from scores)',
+          '- `/skill-eval migrate [--dry-run]` — copy/merge legacy `default` profile telemetry into this profile',
           '- `/skill-eval config` — show effective settings',
           '- `/skill-eval dev` — diagnostics & version skew',
           '- `/skill-eval accept` — run in-process acceptance checks',
@@ -89,6 +95,25 @@ export async function handleSkillEvalCommand(
         kind: 'success',
         text: `\nReset marker recorded for \`${rest}\` at ${new Date(at).toISOString()}. Older loads are excluded from future scores (events.jsonl remains append-only).\n`,
       }
+    }
+    if (keyword === 'migrate') {
+      const tokens = rest ? rest.split(/\s+/).filter(Boolean) : []
+      let dryRun = false
+      for (const token of tokens) {
+        if (token === '--dry-run') dryRun = true
+        else return { kind: 'error', text: `Usage: /skill-eval migrate [--dry-run] (unknown argument: ${token})` }
+      }
+      const toDir = analyzer.store.dir
+      if (path.basename(path.resolve(toDir)) === 'default') {
+        return { kind: 'error', text: 'Current profile is already `default`; nothing to migrate.' }
+      }
+      const fromDir = path.join(path.dirname(path.resolve(toDir)), 'default')
+      const result = await migrateProfileData({ fromDir, toDir, dryRun })
+      if (!dryRun) {
+        analyzer.invalidate()
+        deps.onMigrated?.()
+      }
+      return { kind: 'success', text: `\n${renderMigrationSummary(result)}\n` }
     }
     if (keyword === 'trigger-draft') {
       const report = await analyzer.build(readOptions)
@@ -174,6 +199,7 @@ export function registerSkillEvalCommand(
   analyzer: Analyzer,
   cfg: Record<string, unknown>,
   getDeps: () => CommandDeps,
+  onAgent?: (agent: Host | undefined | null) => void,
 ): void {
   ctx.inject(['commands'], (c: Host) => {
     c.effect(() => {
@@ -182,6 +208,7 @@ export function registerSkillEvalCommand(
         description: 'show the skill execution report (scores, grades and cited fixes)',
         input: { hint: '[skill | loop | mcp | runs | validity | reset <skill> | help]' },
         async handler(invocation: Host) {
+          onAgent?.(invocation.agent)
           return handleSkillEvalCommand(
             analyzer,
             cfg,

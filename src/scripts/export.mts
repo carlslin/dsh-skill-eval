@@ -18,7 +18,9 @@ function parse(argv: string[]) {
     const arg = argv[i]
     const value = () => {
       const next = argv[i + 1]
-      if (next === undefined || next.startsWith('--')) throw new Error(`${arg} requires a value`)
+      if (next === undefined || next.trim().length === 0 || next.startsWith('--')) {
+        throw new Error(`${arg} requires a value`)
+      }
       i += 1
       return next
     }

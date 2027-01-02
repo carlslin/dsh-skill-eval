@@ -408,3 +408,29 @@ test('impact ignores rejected review edits', () => {
   assert.equal(rejected.comparisons.length, 0)
   assert.match(renderImpactMarkdown(rejected), /Use skill_eval_review/)
 })
+
+test('renderImpactMarkdown escapes pipe and newline characters in comparison fields', () => {
+  const md = renderImpactMarkdown({
+    skill: 'pdf-tools',
+    edits: 1,
+    latest: null,
+    comparisons: [
+      {
+        at: 1000,
+        edit: 'e1',
+        screened: 'accept',
+        dimension: 'static|injected\n',
+        verdict: 'improved|yes\n',
+        hypothesis: 'fix|row\nbreak',
+        before: { loads: 3, score: 70 },
+        after: { loads: 3, score: 85 },
+        delta: 15,
+        significant: true,
+        direction: 'up',
+      },
+    ],
+  } as never)
+  assert.match(md, /static｜injected/)
+  assert.match(md, /improved｜yes/)
+  assert.match(md, /fix｜row break/)
+})

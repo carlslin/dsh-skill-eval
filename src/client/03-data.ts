@@ -23,7 +23,9 @@ function scoreColor(value: unknown): string {
   if (typeof value !== 'number' || !Number.isFinite(value)) return 'var(--dsw-alias-state-idle-primary, #a1a1aa)'
   // Colour bands follow the configured grade floors, so a 92-point skill can
   // never render green while its letter says B.
-  const thresholds: { excellent?: number; pass?: number } = store.get().data?.scoring?.thresholds || {}
+  const state = store.get()
+  const thresholds: { excellent?: number; pass?: number } =
+    state.data?.scoring?.thresholds || state.turnData?.scoring?.thresholds || {}
   const excellent = Number(thresholds.excellent) || 90
   const pass = Number(thresholds.pass) || 70
   if (value >= excellent) return 'var(--dsw-alias-state-success-primary, #2f9e44)'
@@ -78,9 +80,9 @@ async function fetchReport(url: string, signal?: AbortSignal): Promise<ReportDat
   return response.json()
 }
 
-let loadInFlight = false
 let loadGeneration = 0
 let activeController: AbortController | null = null
+let cancelActiveLoad: (() => void) | null = null
 let reportConsumers = 0
 
 function dataQuerySuffix(): string {
@@ -90,25 +92,20 @@ function dataQuerySuffix(): string {
   return ''
 }
 
-function load() {
-  // Refresh can be clicked repeatedly and the popup polls. A newer request
-  // supersedes the in-flight one: abort it cleanly and start the current query
-  // immediately instead of letting a hung request lock the surface.
+function load(options?: { force?: boolean }) {
+  // Background polls pass force:false so a slow response is never livelocked
+  // by repeated aborts. User actions (refresh, range switch, save) force.
+  if (options && options.force === false && activeController) return
   loadGeneration += 1
-  if (activeController) {
-    const controller = activeController
-    activeController = null
-    try {
-      controller.abort()
-    } catch {
-      // abort is best effort
-    }
+  if (cancelActiveLoad) {
+    const cancel = cancelActiveLoad
+    cancelActiveLoad = null
+    cancel()
   }
   startLoad()
 }
 
 function startLoad() {
-  loadInFlight = true
   const generation = loadGeneration
   const suffix = dataQuerySuffix()
   const controller = new AbortController()
@@ -120,7 +117,17 @@ function startLoad() {
     active = false
     if (timeout !== null) clearTimeout(timeout)
     if (activeController === controller) activeController = null
+    if (cancelActiveLoad === cancel) cancelActiveLoad = null
   }
+  const cancel = () => {
+    release()
+    try {
+      controller.abort()
+    } catch {
+      // abort is best effort
+    }
+  }
+  cancelActiveLoad = cancel
   const finish = (patch: Partial<AppState>) => {
     if (!active) return
     if (generation !== loadGeneration) {
@@ -128,7 +135,6 @@ function startLoad() {
       return
     }
     release()
-    loadInFlight = false
     store.set((state) => ({ ...state, ...patch }))
   }
   timeout = setTimeout(() => {
@@ -143,6 +149,7 @@ function startLoad() {
   store.set((state) => ({ ...state, loading: true, error: null }))
   fetchReport(DATA_URL + suffix, controller.signal)
     .catch((error: FetchError) => {
+      if (!active || controller.signal.aborted) throw error
       // a host that predates the versioned alias (or a hot reload that kept
       // the canonical route) still answers on the unversioned path
       if (error && (error.status === 404 || error.notJson || error instanceof SyntaxError))
@@ -165,7 +172,6 @@ function startLoad() {
     .finally(() => {
       if (active) {
         release()
-        if (generation === loadGeneration) loadInFlight = false
       }
     })
 }
@@ -178,17 +184,12 @@ function releaseReport() {
   reportConsumers = Math.max(0, reportConsumers - 1)
   if (reportConsumers > 0) return
   loadGeneration += 1
-  if (activeController) {
-    const controller = activeController
-    activeController = null
-    try {
-      controller.abort()
-    } catch {
-      // abort is best effort
-    }
+  if (cancelActiveLoad) {
+    const cancel = cancelActiveLoad
+    cancelActiveLoad = null
+    cancel()
   }
-  if (loadInFlight || store.get().loading) {
-    loadInFlight = false
+  if (store.get().loading) {
     store.set((state) => (state.loading ? { ...state, loading: false, error: null } : state))
   }
   cancelTurnLoad()
@@ -207,17 +208,14 @@ function ensureReport() {
 // even when the board is filtered to 7d/30d.
 let turnLoadGeneration = 0
 let turnController: AbortController | null = null
+let cancelActiveTurnLoad: (() => void) | null = null
 
 function cancelTurnLoad() {
   turnLoadGeneration += 1
-  if (turnController) {
-    const controller = turnController
-    turnController = null
-    try {
-      controller.abort()
-    } catch {
-      // abort is best effort
-    }
+  if (cancelActiveTurnLoad) {
+    const cancel = cancelActiveTurnLoad
+    cancelActiveTurnLoad = null
+    cancel()
   }
 }
 
@@ -237,16 +235,13 @@ function ensureTurnReport() {
   loadTurnReport()
 }
 
-function loadTurnReport() {
+function loadTurnReport(options?: { force?: boolean }) {
+  if (options && options.force === false && turnController) return
   turnLoadGeneration += 1
-  if (turnController) {
-    const controller = turnController
-    turnController = null
-    try {
-      controller.abort()
-    } catch {
-      // abort is best effort
-    }
+  if (cancelActiveTurnLoad) {
+    const cancel = cancelActiveTurnLoad
+    cancelActiveTurnLoad = null
+    cancel()
   }
   startTurnLoad()
 }
@@ -262,7 +257,17 @@ function startTurnLoad() {
     active = false
     if (timeout !== null) clearTimeout(timeout)
     if (turnController === controller) turnController = null
+    if (cancelActiveTurnLoad === cancel) cancelActiveTurnLoad = null
   }
+  const cancel = () => {
+    release()
+    try {
+      controller.abort()
+    } catch {
+      // abort is best effort
+    }
+  }
+  cancelActiveTurnLoad = cancel
   const finish = (patch: Partial<AppState>) => {
     if (!active) return
     if (generation !== turnLoadGeneration) {
@@ -274,7 +279,7 @@ function startTurnLoad() {
   }
   timeout = setTimeout(() => {
     if (!active || generation !== turnLoadGeneration || turnController !== controller) return
-    finish({ turnFetchedAt: Date.now() })
+    finish({ turnAttemptedAt: Date.now() })
     try {
       controller.abort()
     } catch {
@@ -283,18 +288,19 @@ function startTurnLoad() {
   }, reportTimeoutMs())
   fetchReport(DATA_URL, controller.signal)
     .catch((error: FetchError) => {
+      if (!active || controller.signal.aborted) throw error
       if (error && (error.status === 404 || error.notJson || error instanceof SyntaxError))
         return fetchReport(DATA_URL_FALLBACK, controller.signal)
       throw error
     })
-    .then((data) => finish({ turnData: data, turnFetchedAt: Date.now() }))
+    .then((data) => finish({ turnData: data, turnFetchedAt: Date.now(), turnAttemptedAt: Date.now() }))
     .catch(() => {
       if (!active) return
       if (generation !== turnLoadGeneration) {
         release()
         return
       }
-      finish({ turnFetchedAt: Date.now() })
+      finish({ turnAttemptedAt: Date.now() })
     })
     .finally(() => {
       if (active) {

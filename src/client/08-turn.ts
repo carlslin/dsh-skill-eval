@@ -59,13 +59,16 @@ function TurnSkillCardBody(props: TurnSlotProps) {
   }, [sessionId, turnNumber, range])
   // ensureReport() has a 10 s warm-cache window; a turn that settles inside it
   // has no turnLoads row yet and would render nothing forever. Retry twice.
+  const status = turn && typeof turn.status === 'string' ? turn.status.toLowerCase() : ''
+  const turnInFlight = Boolean(status && /run|stream|pending|activ|progress/.test(status))
   useEffect(() => {
-    if (turnNumber === null) return undefined
+    if (turnNumber === null || turnInFlight) return undefined
     const data = turnReportData(state)
+    const attemptedAt = range === 'all' ? state.fetchedAt : (state.turnFetchedAt ?? state.turnAttemptedAt ?? 0)
     if (!data || !Array.isArray(data.turnLoads)) {
       // Only retry an empty all-time snapshot after a fetch attempt; before the
       // first report arrives there is nothing to retry yet.
-      if (data || !(state.turnFetchedAt ?? 0)) return undefined
+      if (data || !attemptedAt) return undefined
     } else if (data.turnLoads.some((row) => row.sessionId === sessionId && row.turn === turnNumber)) {
       return undefined
     }
@@ -75,17 +78,27 @@ function TurnSkillCardBody(props: TurnSlotProps) {
     retryRef.current.count += 1
     const timer = setTimeout(() => {
       const current = store.get().timeRange || 'all'
-      if (current === 'all') load()
-      else loadTurnReport()
+      if (current === 'all') load({ force: false })
+      else loadTurnReport({ force: false })
     }, 1200)
     return () => clearTimeout(timer)
-  }, [sessionId, turn, turnNumber, state.data, state.turnData, state.fetchedAt, state.turnFetchedAt, range])
+  }, [
+    sessionId,
+    turn,
+    turnNumber,
+    turnInFlight,
+    state.data,
+    state.turnData,
+    state.fetchedAt,
+    state.turnFetchedAt,
+    state.turnAttemptedAt,
+    range,
+  ])
 
   if (!turn) return null
   // `status` is 'closed' on current hosts; older/other builds may omit it or
   // use a different word, so only a clearly in-flight turn is skipped.
-  const status = typeof turn.status === 'string' ? turn.status.toLowerCase() : ''
-  if (status && /run|stream|pending|activ|progress/.test(status)) return null
+  if (turnInFlight) return null
   if (turnNumber === null) return null
   const data = turnReportData(state)
   const rows = ((data && data.turnLoads) || []).filter((row) => row.sessionId === sessionId && row.turn === turnNumber)

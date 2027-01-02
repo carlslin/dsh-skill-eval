@@ -19,7 +19,12 @@ import {
   resolveBaseUrl,
   sanitizeErrorText,
 } from './lib.mts'
-import { UNREACHABLE_HINT, snapshotFreshnessProblem, snapshotGenerationProblem } from '../lib/accept.ts'
+import {
+  UNREACHABLE_HINT,
+  compareReportGeneration,
+  snapshotFreshnessProblem,
+  snapshotGenerationProblem,
+} from '../lib/accept.ts'
 import type { Json } from '../lib/types.ts'
 
 const manifest = await readPackageManifest()
@@ -163,7 +168,8 @@ try {
   const canonical = JSON.parse((await get(`${dashboard}/data`, 'application/json')).body)
   const versioned = JSON.parse((await get(`${dashboard}/data/${version}`, 'application/json')).body)
   const sameLoads = canonical.totals?.invocations === versioned.totals?.invocations
-  const sameShape = Object.keys(canonical).sort().join(',') === Object.keys(versioned).sort().join(',')
+  const comparison = compareReportGeneration(versioned, canonical)
+  const sameShape = comparison.same
   const percent = Object.values(versioned.scoring?.weightsPercent ?? {}) as number[]
   const sum = percent.reduce((a, b) => a + b, 0)
   const withCi = (versioned.skills ?? []).filter((skill: Json) => skill.score?.ci).length
@@ -181,8 +187,13 @@ try {
 // 7. snapshots on disk for the data dir the host reports
 if (settingsValues && settingsValues.reportOnTurnEnd === false) {
   add('latest-snapshot', true, 'snapshots disabled (reportOnTurnEnd=false)', { skipped: true })
+} else if (!report) {
+  add('latest-snapshot', true, 'skipped because versioned report was unavailable', {
+    skipped: true,
+    unreachable: hostUnreachable,
+  })
 } else {
-  const snapshotPath = path.join(report?.dataDir ?? '/nonexistent', 'reports', 'latest.json')
+  const snapshotPath = path.join(report.dataDir ?? '/nonexistent', 'reports', 'latest.json')
   let raw: string | null = null
   let readError: unknown = null
   try {
@@ -249,7 +260,11 @@ if (failed.length > 0) {
   if (onlyUnreachable) {
     console.log(`UNREACHABLE (${failed.length}) — ${UNREACHABLE_HINT}`)
   } else {
-    const stale = failed.some((row) => /text\/html|HTTP 404|route missing|older plugin generation/i.test(row.detail))
+    const stale = failed.some((row) =>
+      /text\/html|HTTP 404|route missing|older plugin generation|shape:false|predates the current boards/i.test(
+        row.detail,
+      ),
+    )
     console.log(
       `FAIL (${failed.length}) — ${stale ? 'restart DeepSeek Harness if versioned-json reports text/html.' : 'check the failed rows above.'}`,
     )

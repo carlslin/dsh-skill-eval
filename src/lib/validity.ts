@@ -64,13 +64,15 @@ export function buildValidity(report: ValidityInput | null | undefined, options:
   }
   const VERDICTS = new Set(['accept', 'warn', 'reject'])
   for (const entry of edits) {
-    if (entry && entry.verdict && VERDICTS.has(entry.verdict))
+    if (entry && entry.verdict && VERDICTS.has(entry.verdict)) {
       ledger[entry.verdict as 'accept' | 'warn' | 'reject'] += 1
-    else if (entry?.verdict === 'unreviewed') ledger.unreviewed += 1
-    if (entry && typeof entry.dimension === 'string' && entry.dimension) {
-      ledger.dimensions[entry.dimension] = (ledger.dimensions[entry.dimension] ?? 0) + 1
+      if (typeof entry.dimension === 'string' && entry.dimension) {
+        ledger.dimensions[entry.dimension] = (ledger.dimensions[entry.dimension] ?? 0) + 1
+      }
+      if (entry.hypothesis) ledger.withHypothesis += 1
+    } else if (entry?.verdict === 'unreviewed') {
+      ledger.unreviewed += 1
     }
-    if (entry && entry.hypothesis) ledger.withHypothesis += 1
   }
   ledger.total = ledger.accept + ledger.warn + ledger.reject
 

@@ -3,7 +3,7 @@
 import { localizeReport } from './advice.ts'
 import { escapeHtml as esc, escapeMdCell, escapeMdText, formatTimestamp } from './html.ts'
 import type { EditImpact, Report, SkillEntry } from './report.ts'
-import type { Stats } from './score.ts'
+import { resolveThresholds, type Stats } from './score.ts'
 import type { buildValidity } from './validity.ts'
 import type { Advice } from './types.ts'
 
@@ -241,7 +241,7 @@ export function renderSummaryMarkdown(report: Report): string {
   lines.push('`*` = provisional (fewer loads than the configured minimum).')
   if (report.ranking && report.ranking.note) {
     lines.push('')
-    lines.push(`> ${report.ranking.note}`)
+    lines.push(`> ${escapeAdvice(report.ranking.note)}`)
   }
   const impacts = report.skills.filter((s) => s.editImpact)
   if (impacts.length > 0) {
@@ -470,19 +470,12 @@ interface ScoreThresholds {
   pass?: number
 }
 
-function thresholdValue(value: unknown, fallback: number): number {
-  const num = Number(value)
-  return Number.isFinite(num) && num > 0 && num <= 100 ? num : fallback
-}
-
 function scoreColor(v: number | null | undefined, thresholds?: ScoreThresholds | null): string {
   if (typeof v !== 'number' || !Number.isFinite(v)) return '#666'
-  const excellent = thresholdValue(thresholds?.excellent, 90)
-  const good = thresholdValue(thresholds?.good, 80)
-  const pass = thresholdValue(thresholds?.pass, 70)
-  if (v >= excellent) return '#2f9e44'
-  if (v >= good) return '#5c9e2f'
-  if (v >= pass) return '#c9a227'
+  const resolved = resolveThresholds(thresholds ?? undefined)
+  if (v >= resolved.excellent) return '#2f9e44'
+  if (v >= resolved.good) return '#5c9e2f'
+  if (v >= resolved.pass) return '#c9a227'
   if (v >= 60) return '#d97706'
   return '#c92a2a'
 }

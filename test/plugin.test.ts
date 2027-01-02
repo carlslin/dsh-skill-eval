@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { Config, apply, inject, name } from '../src/index.ts'
@@ -18,7 +18,7 @@ function fakeCtx(extras: Fake = {}) {
   }
   const disposers: Fake[] = []
   const ctx = {
-    on: () => () => {},
+    on: ((_event: string, _fn: Fn) => () => {}) as (event: string, fn: Fn) => () => void,
     effect(fn: Fn) {
       const dispose = fn()
       disposers.push(dispose)
@@ -1094,5 +1094,552 @@ test('slash commands support help, reset and trigger-draft', async () => {
     const draft = await cmd.handler({ rawInput: 'trigger-draft' })
     assert.equal(draft.kind, 'success')
     assert.match(draft.text, /"cases"/)
+  })
+})
+
+test('package.json declares engines.dsh at top level and omits client.immediately', async () => {
+  const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.equal(pkg.engines?.dsh, '>=0.2.0')
+  assert.equal(pkg.dsh?.engines, undefined)
+  assert.equal(pkg.dsh?.client?.immediately, undefined)
+})
+
+test('agent/pre-step scope listener delegates to next() and ignores child subagents', async () => {
+  await withDataDir(async (dataDir) => {
+    const handlers = new Map<string, Fn[]>()
+    const { ctx } = fakeCtx()
+    ctx.on = (event: string, fn: Fn) => {
+      const list = handlers.get(event) ?? []
+      list.push(fn)
+      handlers.set(event, list)
+      return () => {}
+    }
+    apply(ctx, { enabled: true, dataDir })
+    const list = handlers.get('agent/pre-step') ?? []
+    assert.ok(list.length > 0)
+    const runChain = (index: number, payload: Fake): unknown => {
+      if (index >= list.length) return { kind: 'enter', messages: [] }
+      return list[index](payload, () => runChain(index + 1, payload))
+    }
+    const result = runChain(0, { agent: { id: 's1', session: { header: { origin: 'user' } } } })
+    assert.deepEqual(result, { kind: 'enter', messages: [] })
+  })
+})
+
+test('all ctx.effect disposers invoke the underlying unregister function', async () => {
+  await withDataDir(async (dataDir) => {
+    const disposed: string[] = []
+    const effectCleanups: Array<() => void> = []
+    const { ctx } = fakeCtx()
+    const origEffect = ctx.effect.bind(ctx)
+    ctx.effect = (fn: () => (() => void) | void) => {
+      const cleanup = fn()
+      if (typeof cleanup === 'function') effectCleanups.push(cleanup)
+      return origEffect(() => {})
+    }
+    const origToolRegister = ctx.tools.register.bind(ctx.tools)
+    ctx.tools.register = (tool: Fake) => {
+      origToolRegister(tool)
+      return () => disposed.push(`tool:${tool.name}`)
+    }
+    const origRouteRegister = ctx.webServer.register.bind(ctx.webServer)
+    ctx.webServer.register = (route: Fake) => {
+      origRouteRegister(route)
+      return () => disposed.push(`route:${route.kind}:${route.path}`)
+    }
+    const origSection = ctx.systemPrompt.section.bind(ctx.systemPrompt)
+    ctx.systemPrompt.section = (sec: Fake) => {
+      origSection(sec)
+      return () => disposed.push(`section:${sec.name}`)
+    }
+    apply(ctx, { enabled: true, dataDir })
+    for (const cleanup of effectCleanups) cleanup()
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    assert.ok(disposed.includes('tool:skill_eval_review'), 'skill_eval_review disposer must run')
+    assert.ok(disposed.includes('section:skill-eval:usage'), 'systemPrompt section disposer must run')
+    assert.ok(
+      disposed.some((d) => d.startsWith('route:exact:/skill-eval/settings')),
+      'settings route disposer must run',
+    )
+    assert.ok(
+      disposed.some((d) => d.startsWith('route:exact:/skill-eval/data')),
+      'data route disposer must run',
+    )
+    assert.ok(
+      disposed.some((d) => d === 'route:prefix:/skill-eval'),
+      'prefix route disposer must run',
+    )
+  })
+})
+
+test('prefix dashboard route enforces trustedRead against cross-site and rebinding Host', async () => {
+  await withDataDir(async (dataDir) => {
+    const { ctx, registered } = fakeCtx()
+    apply(ctx, { enabled: true, dataDir })
+    const prefix = registered.routes.find((item) => item.kind === 'prefix' && item.path === '/skill-eval')
+    assert.ok(prefix)
+    const { req, res, flush } = fakeHttp('GET', '/skill-eval/', '', {
+      host: 'evil.example',
+      'sec-fetch-site': 'same-origin',
+    })
+    const pending = prefix.handler(req, res)
+    flush()
+    await pending
+    assert.equal(res.statusCode, 403)
+  })
+})
+
+test('saving redactCorrections applies immediately to the live recorder', async () => {
+  await withDataDir(async (dataDir) => {
+    const handlers = new Map<string, Fn[]>()
+    const { ctx, registered } = fakeCtx()
+    ctx.on = (event: string, fn: Fn) => {
+      const list = handlers.get(event) ?? []
+      list.push(fn)
+      handlers.set(event, list)
+      return () => {}
+    }
+    const emit = (event: string, ...args: Fake[]) => {
+      for (const fn of handlers.get(event) ?? []) fn(...args, () => undefined)
+    }
+    apply(ctx, { enabled: true, dataDir, redactCorrections: false })
+    const route = registered.routes.find((item) => item.kind === 'exact' && item.path === '/skill-eval/settings')
+    const { req, res, flush } = fakeHttp('POST', '/skill-eval/settings', JSON.stringify({ redactCorrections: true }))
+    const pending = route.handler(req, res)
+    flush()
+    await pending
+    assert.equal(res.statusCode, 200)
+
+    const agent = { id: 'sess-redact', session: { header: { origin: 'user' } } }
+    emit(
+      'tools/result',
+      { agent, name: 'skill', callId: 'c1', arguments: { name: 'pdf-tools' } },
+      { isError: false, content: [{ type: 'text', text: '# pdf-tools' }] },
+    )
+    emit('agent/turn-stopping', { agent, turn: 1 })
+    emit('agent/inbox/claimed', {
+      agent,
+      message: { content: [{ type: 'text', text: 'no, that is wrong secret-phrase-123' }] },
+    })
+    await new Promise((r) => setTimeout(r, 80))
+    const raw = await readFile(`${dataDir}/events.jsonl`, 'utf8')
+    assert.equal(
+      raw.includes('secret-phrase-123'),
+      false,
+      'raw correction text must not be written after redaction enabled',
+    )
+  })
+})
+
+test('agent/request-finish error increments llmRetries on open windows', async () => {
+  await withDataDir(async (dataDir) => {
+    const handlers = new Map<string, Fn[]>()
+    const { ctx } = fakeCtx()
+    ctx.on = (event: string, fn: Fn) => {
+      const list = handlers.get(event) ?? []
+      list.push(fn)
+      handlers.set(event, list)
+      return () => {}
+    }
+    const emit = (event: string, ...args: Fake[]) => {
+      for (const fn of handlers.get(event) ?? []) fn(...args, () => undefined)
+    }
+    apply(ctx, { enabled: true, dataDir })
+    const agent = { id: 'sess-req-finish', session: { header: { origin: 'user' } } }
+    emit(
+      'tools/result',
+      { agent, name: 'skill', callId: 'c1', arguments: { name: 'pdf-tools' } },
+      { isError: false, content: [{ type: 'text', text: '# pdf-tools' }] },
+    )
+    let delegated = false
+    for (const fn of handlers.get('agent/request-finish') ?? []) {
+      fn({ agent, reason: { kind: 'error', failure: { code: 'RATE_LIMIT' } } }, () => {
+        delegated = true
+        return undefined
+      })
+    }
+    assert.equal(delegated, true)
+    emit('agent/turn-stopping', { agent, turn: 1 })
+    await new Promise((r) => setTimeout(r, 80))
+    const raw = await readFile(`${dataDir}/events.jsonl`, 'utf8')
+    const win = raw
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l))
+      .filter((r) => r.t === 'window')
+      .at(-1)
+    assert.equal(win?.llmRetries, 1)
+  })
+})
+
+test('rememberAgent ignores origin child and agent/disposed clears lastAgent scope', async () => {
+  await withDataDir(async (dataDir) => {
+    const handlers = new Map<string, Fn[]>()
+    const seenScopes: unknown[] = []
+    const { ctx, registered } = fakeCtx()
+    ctx.on = (event: string, fn: Fn) => {
+      const list = handlers.get(event) ?? []
+      list.push(fn)
+      handlers.set(event, list)
+      return () => {}
+    }
+    const skillsApi = ctx.skills as Fake
+    skillsApi.snapshot = async (options?: Fake) => {
+      seenScopes.push(options?.scope)
+      return { skills: [], complete: true }
+    }
+    const emit = (event: string, ...args: Fake[]) => {
+      for (const fn of handlers.get(event) ?? []) fn(...args, () => undefined)
+    }
+    apply(ctx, { enabled: true, dataDir })
+    const primary = { id: 'sess-primary', session: { header: { origin: 'user' } } }
+    const child = { id: 'sess-child', session: { header: { origin: 'child' } } }
+    const dataRoute = registered.routes.find((item) => item.kind === 'exact' && item.path === '/skill-eval/data')
+    assert.ok(dataRoute)
+
+    emit('agent/pre-step', { agent: primary })
+    emit('agent/pre-step', { agent: child })
+    const r1 = fakeHttp('GET', '/skill-eval/data')
+    const p1 = dataRoute.handler(r1.req, r1.res)
+    r1.flush()
+    await p1
+    assert.equal(seenScopes.at(-1), primary, 'child agent must not overwrite primary scope')
+
+    emit('agent/disposed', { agent: primary })
+    const r2 = fakeHttp('GET', '/skill-eval/data')
+    const p2 = dataRoute.handler(r2.req, r2.res)
+    r2.flush()
+    await p2
+    assert.equal(seenScopes.at(-1), undefined, 'disposed primary agent must clear lastAgent scope')
+  })
+})
+
+test('agent/request-finish stop does not increment llmRetries', async () => {
+  await withDataDir(async (dataDir) => {
+    const handlers = new Map<string, Fn[]>()
+    const { ctx } = fakeCtx()
+    ctx.on = (event: string, fn: Fn) => {
+      const list = handlers.get(event) ?? []
+      list.push(fn)
+      handlers.set(event, list)
+      return () => {}
+    }
+    const emit = (event: string, ...args: Fake[]) => {
+      for (const fn of handlers.get(event) ?? []) fn(...args, () => undefined)
+    }
+    apply(ctx, { enabled: true, dataDir })
+    const agent = { id: 'sess-req-stop', session: { header: { origin: 'user' } } }
+    emit(
+      'tools/result',
+      { agent, name: 'skill', callId: 'c1', arguments: { name: 'pdf-tools' } },
+      { isError: false, content: [{ type: 'text', text: '# pdf-tools' }] },
+    )
+    emit('agent/request-finish', { agent, reason: { kind: 'stop' } })
+    emit('agent/turn-stopping', { agent, turn: 1 })
+    await new Promise((r) => setTimeout(r, 80))
+    const raw = await readFile(`${dataDir}/events.jsonl`, 'utf8')
+    const win = raw
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l))
+      .filter((r) => r.t === 'window')
+      .at(-1)
+    assert.equal(win?.llmRetries ?? 0, 0)
+  })
+})
+
+test('concurrent partial threshold and weight POSTs are serialized without TOCTOU bypass', async () => {
+  await withDataDir(async (dataDir) => {
+    const { ctx, registered } = fakeCtx()
+    apply(ctx, { enabled: true, dataDir })
+    const route = registered.routes.find((item) => item.kind === 'exact' && item.path === '/skill-eval/settings')
+    assert.ok(route)
+
+    // Against defaults (90/80/70): setting excellent=82 alone is valid, setting good=85 alone is valid,
+    // together 82 < 85 violates thresholds.order.
+    const t1 = fakeHttp('POST', '/skill-eval/settings', JSON.stringify({ 'thresholds.excellent': 82 }))
+    const t2 = fakeHttp('POST', '/skill-eval/settings', JSON.stringify({ 'thresholds.good': 85 }))
+    const p1 = route.handler(t1.req, t1.res)
+    const p2 = route.handler(t2.req, t2.res)
+    t1.flush()
+    t2.flush()
+    await Promise.all([p1, p2])
+    const tStatuses = [t1.res.statusCode, t2.res.statusCode].sort()
+    assert.deepEqual(tStatuses, [200, 400])
+    const rejectedThreshold = t1.res.statusCode === 400 ? JSON.parse(t1.res.body) : JSON.parse(t2.res.body)
+    assert.ok(rejectedThreshold.errors.some((e: Fake) => e.key === 'thresholds.order'))
+
+    // Now test concurrent partial weight POSTs driving total weight to 0.
+    // First drop two weights to 0 so remaining are effectiveness=30, efficiency=15.
+    const seed = fakeHttp(
+      'POST',
+      '/skill-eval/settings',
+      JSON.stringify({ 'weights.static': 0, 'weights.reliability': 0 }),
+    )
+    const pSeed = route.handler(seed.req, seed.res)
+    seed.flush()
+    await pSeed
+    assert.equal(seed.res.statusCode, 200)
+
+    const w1 = fakeHttp('POST', '/skill-eval/settings', JSON.stringify({ 'weights.effectiveness': 0 }))
+    const w2 = fakeHttp('POST', '/skill-eval/settings', JSON.stringify({ 'weights.efficiency': 0 }))
+    const pw1 = route.handler(w1.req, w1.res)
+    const pw2 = route.handler(w2.req, w2.res)
+    w1.flush()
+    w2.flush()
+    await Promise.all([pw1, pw2])
+    const wStatuses = [w1.res.statusCode, w2.res.statusCode].sort()
+    assert.deepEqual(wStatuses, [200, 400])
+    const rejectedWeight = w1.res.statusCode === 400 ? JSON.parse(w1.res.body) : JSON.parse(w2.res.body)
+    assert.ok(rejectedWeight.errors.some((e: Fake) => e.key === 'weights.total'))
+  })
+})
+
+test('startup rejects settings.json with partial-zero weights summing to zero and falls back', async () => {
+  await withDataDir(async (dataDir) => {
+    const { writeFile } = await import('node:fs/promises')
+    await writeFile(
+      `${dataDir}/settings.json`,
+      JSON.stringify({ 'weights.static': 0, 'weights.reliability': 0, 'weights.effectiveness': 0 }),
+    )
+    const warnings: string[] = []
+    const { ctx, registered } = fakeCtx()
+    ctx.logger = () => ({ warn: (m: string) => warnings.push(m), info: () => {} })
+    // Profile sets efficiency to 0, so combined with saved settings total weight is 0.
+    apply(ctx, {
+      enabled: true,
+      dataDir,
+      weights: { static: 30, reliability: 25, effectiveness: 30, efficiency: 0 },
+    })
+    assert.ok(
+      warnings.some((w) => w.includes('weights.total')),
+      'expected startup warning for weights.total',
+    )
+    const settingsRoute = registered.routes.find(
+      (item) => item.kind === 'exact' && item.path === '/skill-eval/settings',
+    )
+    const g = fakeHttp('GET', '/skill-eval/settings')
+    const pg = settingsRoute.handler(g.req, g.res)
+    g.flush()
+    await pg
+    const payload = JSON.parse(g.res.body)
+    const total =
+      payload.values['weights.static'] +
+      payload.values['weights.reliability'] +
+      payload.values['weights.effectiveness'] +
+      payload.values['weights.efficiency']
+    assert.ok(total > 0, 'effective weights must remain positive after rejecting zero-sum saved weights')
+  })
+})
+
+test('settings API round-trips all fields and applies live effects without restart', async () => {
+  await withDataDir(async (dataDir) => {
+    const handlers = new Map<string, Fn[]>()
+    const { ctx, registered } = fakeCtx()
+    ctx.on = (event: string, fn: Fn) => {
+      const list = handlers.get(event) ?? []
+      list.push(fn)
+      handlers.set(event, list)
+      return () => {}
+    }
+    const emit = (event: string, ...args: Fake[]) => {
+      for (const fn of handlers.get(event) ?? []) fn(...args, () => undefined)
+    }
+    apply(ctx, { enabled: true, dataDir })
+    const settingsRoute = registered.routes.find(
+      (item) => item.kind === 'exact' && item.path === '/skill-eval/settings',
+    )
+    const dataRoute = registered.routes.find((item) => item.kind === 'exact' && item.path === '/skill-eval/data')
+    assert.ok(settingsRoute && dataRoute)
+
+    const postSettings = async (body: Record<string, unknown>) => {
+      const h = fakeHttp('POST', '/skill-eval/settings', JSON.stringify(body))
+      const p = settingsRoute.handler(h.req, h.res)
+      h.flush()
+      await p
+      return { status: h.res.statusCode, json: JSON.parse(h.res.body) }
+    }
+    const getSettings = async () => {
+      const h = fakeHttp('GET', '/skill-eval/settings')
+      const p = settingsRoute.handler(h.req, h.res)
+      h.flush()
+      await p
+      return JSON.parse(h.res.body)
+    }
+    const getData = async () => {
+      const h = fakeHttp('GET', '/skill-eval/data')
+      const p = dataRoute.handler(h.req, h.res)
+      h.flush()
+      await p
+      return JSON.parse(h.res.body)
+    }
+
+    const fullUpdate = {
+      'weights.static': 20,
+      'weights.reliability': 30,
+      'weights.effectiveness': 35,
+      'weights.efficiency': 15,
+      'thresholds.excellent': 92,
+      'thresholds.good': 82,
+      'thresholds.pass': 68,
+      minSamples: 5,
+      windowToolCalls: 2,
+      windowTtlMs: 120000,
+      maxAdvice: 4,
+      ciResamples: 0,
+      tokenBudgetPerLoad: 12000,
+      cacheReadWeight: 0.25,
+      pruneMinLoads: 8,
+      pruneMaxScore: 55,
+      editBudgetMax: 5,
+      editBudgetMin: 2,
+      editBudgetHorizon: 8,
+      noveltyWindow: 3,
+      mcpErrorRatePercent: 15,
+      mcpToolErrorRatePercent: 25,
+      mcpP95Ms: 2500,
+      mcpToolP95Ms: 4000,
+      adviceNoiseFloor: false,
+      redactCorrections: true,
+      countTokens: false,
+      promptHint: false,
+      reportOnTurnEnd: false,
+      turnReports: false,
+      turnReportsKeep: 3,
+    }
+    const saved = await postSettings(fullUpdate)
+    assert.equal(saved.status, 200)
+    assert.equal(saved.json.saved, true)
+
+    // Verify GET round-trip and persisted settings.json.
+    const roundTrip = await getSettings()
+    const persisted = JSON.parse(await readFile(`${dataDir}/settings.json`, 'utf8'))
+    for (const [k, v] of Object.entries(fullUpdate)) {
+      assert.equal(roundTrip.values[k], v, `GET settings round-trip mismatch for ${k}`)
+      assert.equal(persisted[k], v, `settings.json mismatch for ${k}`)
+    }
+
+    // Live effect: promptHint: false empties systemPrompt section immediately; re-enabling restores it.
+    assert.equal(registered.sections[0].text({}), '')
+    await postSettings({ promptHint: true })
+    assert.ok(registered.sections[0].text({}).length > 0)
+    await postSettings({ promptHint: false })
+
+    // Live effect: ciResamples: 0 and thresholds/weights reflected in /skill-eval/data.
+    const report = await getData()
+    assert.equal(report.scoring.resamples, 0)
+    assert.deepEqual(report.scoring.thresholds, { excellent: 92, good: 82, pass: 68 })
+    assert.deepEqual(report.scoring.weights, { static: 0.2, reliability: 0.3, effectiveness: 0.35, efficiency: 0.15 })
+
+    // Live effect: windowToolCalls: 2 caps follow-up tools, countTokens: false suppresses tokens.
+    const agent = { id: 'sess-live-cfg', session: { header: { origin: 'user' } } }
+    emit(
+      'tools/result',
+      { agent, name: 'skill', callId: 'c1', arguments: { name: 'pdf-tools' } },
+      { isError: false, content: [{ type: 'text', text: '# pdf-tools' }] },
+    )
+    emit('agent/request-usage', { agent, usage: { inputTokens: 500, outputTokens: 100, cacheReadTokens: 0 } })
+    for (const idx of [1, 2, 3]) {
+      emit(
+        'tools/result',
+        { agent, name: 'bash', callId: `t${idx}`, arguments: {} },
+        { isError: false, content: [{ type: 'text', text: 'ok' }] },
+      )
+    }
+    emit('agent/turn-stopping', { agent, turn: 1 })
+    await new Promise((r) => setTimeout(r, 120))
+    const events = (await readFile(`${dataDir}/events.jsonl`, 'utf8'))
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l))
+    const win = events.filter((r) => r.t === 'window').at(-1)
+    assert.equal(win?.toolCalls, 2, 'windowToolCalls=2 must cap open window immediately')
+    assert.deepEqual(
+      win?.tokens,
+      { input: 0, output: 0, cacheRead: 0, calls: 0 },
+      'countTokens=false must suppress token attribution immediately',
+    )
+
+    // Live effect: reportOnTurnEnd: false and turnReports: false suppress snapshot files.
+    const { access, readdir } = await import('node:fs/promises')
+    await assert.rejects(access(`${dataDir}/reports/latest.json`))
+    await assert.rejects(access(`${dataDir}/reports/turns`))
+
+    // Live effect: re-enabling turnReports with turnReportsKeep: 1 prunes older turn boards without restart.
+    await postSettings({ reportOnTurnEnd: true, turnReports: true, turnReportsKeep: 1 })
+    const waitTurnFiles = async (match: (files: string[]) => boolean, label: string) => {
+      const deadline = Date.now() + 3500
+      while (Date.now() < deadline) {
+        try {
+          const files = (await readdir(`${dataDir}/reports/turns`)).filter((f) => f.endsWith('.json'))
+          if (match(files)) return files
+        } catch {
+          // directory not created yet
+        }
+        await new Promise((r) => setTimeout(r, 80))
+      }
+      throw new Error(`timed out waiting for ${label}`)
+    }
+    emit('agent/pre-step', { agent, turn: 2, step: 1, messages: [] })
+    emit(
+      'tools/result',
+      { agent, name: 'skill', callId: 'c-keep-1', arguments: { name: 'pdf-tools' } },
+      { isError: false, content: [{ type: 'text', text: '# pdf-tools' }] },
+    )
+    emit('agent/turn-stopping', { agent, turn: 2 })
+    await waitTurnFiles((files) => files.some((f) => f.includes('sess-live-cfg-t2')), 'first turn board')
+
+    const agent2 = { id: 'sess-live-cfg-2', session: { header: { origin: 'user' } } }
+    emit('agent/pre-step', { agent: agent2, turn: 1, step: 1, messages: [] })
+    emit(
+      'tools/result',
+      { agent: agent2, name: 'skill', callId: 'c-keep-2', arguments: { name: 'pdf-tools' } },
+      { isError: false, content: [{ type: 'text', text: '# pdf-tools' }] },
+    )
+    emit('agent/turn-stopping', { agent: agent2, turn: 1 })
+    const turnFiles = await waitTurnFiles(
+      (files) => files.some((f) => f.includes('sess-live-cfg-2-t1')),
+      'second turn board',
+    )
+    assert.equal(turnFiles.length, 1, `expected turnReportsKeep=1 to prune older boards, got ${turnFiles.join(', ')}`)
+  })
+})
+
+test('/skill-eval/config HTML form POST saves valid settings and rejects invalid ones with 400', async () => {
+  await withDataDir(async (dataDir) => {
+    const { ctx, registered } = fakeCtx()
+    apply(ctx, { enabled: true, dataDir })
+    const configRoute = registered.routes.find((item) => item.kind === 'exact' && item.path === '/skill-eval/config')
+    assert.ok(configRoute)
+
+    const ok = fakeHttp(
+      'POST',
+      '/skill-eval/config',
+      '__full_form=1&minSamples=7&maxAdvice=5&promptHint=on&countTokens=on',
+      { 'content-type': 'application/x-www-form-urlencoded' },
+    )
+    const pOk = configRoute.handler(ok.req, ok.res)
+    ok.flush()
+    await pOk
+    assert.equal(ok.res.statusCode, 200)
+    const saved = JSON.parse(await readFile(`${dataDir}/settings.json`, 'utf8'))
+    assert.equal(saved.minSamples, 7)
+    assert.equal(saved.maxAdvice, 5)
+    assert.equal(saved.promptHint, true)
+    assert.equal(saved.reportOnTurnEnd, false, 'unchecked checkbox in full form must persist as false')
+
+    const bad = fakeHttp(
+      'POST',
+      '/skill-eval/config',
+      'thresholds.excellent=60&thresholds.good=80&thresholds.pass=70',
+      { 'content-type': 'application/x-www-form-urlencoded' },
+    )
+    const pBad = configRoute.handler(bad.req, bad.res)
+    bad.flush()
+    await pBad
+    assert.equal(bad.res.statusCode, 400)
+    assert.match(bad.res.body, /thresholds\.order/)
+    const unchanged = JSON.parse(await readFile(`${dataDir}/settings.json`, 'utf8'))
+    assert.equal(unchanged.minSamples, 7, 'invalid form POST must not corrupt saved settings')
   })
 })

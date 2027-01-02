@@ -36,7 +36,10 @@ export function bootstrapCI<T>(
     const value = compute(draw)
     if (typeof value === 'number' && Number.isFinite(value)) totals.push(value)
   }
-  if (totals.length === 0) return null
+  // Require at least 2 draws when resamples >= 2 (and 20 when >= 20) so a
+  // multi-draw budget collapsing to 1 survivor never yields a zero-width "95% CI".
+  if (totals.length === 0 || (resamples >= 2 && totals.length < 2) || (resamples >= 20 && totals.length < 20))
+    return null
   totals.sort((a, b) => a - b)
   // Nearest-rank quantiles; floor the low end and ceil the high end so the
   // interval stays conservative after the 0.1 display rounding below.

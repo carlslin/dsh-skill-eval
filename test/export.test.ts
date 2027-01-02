@@ -107,7 +107,7 @@ function riskyReport(names: string[]): Report {
 }
 
 test('toCsv neutralizes spreadsheet formula prefixes without mangling numbers', () => {
-  const report = riskyReport(['=1+1', '+SUM(A1)', '-2+3', '@cmd', 'safe'])
+  const report = riskyReport(['=1+1', '+SUM(A1)', '-2+3', '@cmd', 'safe', '\n=CMD(1)'])
   report.skills[4].editImpact = { delta: -3 } as never
   const lines = toCsv(report).split('\n')
   assert.match(lines[1], /^'=1\+1,70,C,/)
@@ -116,6 +116,7 @@ test('toCsv neutralizes spreadsheet formula prefixes without mangling numbers', 
   assert.match(lines[4], /^'@cmd,70,C,/)
   assert.match(lines[5], /^safe,70,C,/)
   assert.match(lines[5], /,-3,/)
+  assert.match(toCsv(report), /"'\n=CMD\(1\)"/)
 })
 
 test('export CLI rejects invalid format, missing flag values, and a nonexistent data dir', async () => {

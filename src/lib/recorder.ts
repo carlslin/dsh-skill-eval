@@ -227,7 +227,15 @@ export interface RecorderConfig {
 export function createRecorder(
   ctx: Host,
   config: RecorderConfig,
-  { store, resolveSkill }: { store: Pick<EventStore, 'append' | 'queue' | 'readAll'>; resolveSkill?: ResolveSkill },
+  {
+    store,
+    resolveSkill,
+    catalogDescriptionMaxLength,
+  }: {
+    store: Pick<EventStore, 'append' | 'queue' | 'readAll'>
+    resolveSkill?: ResolveSkill
+    catalogDescriptionMaxLength?: () => number
+  },
 ) {
   const starts = new Map<unknown, number>() // callId -> ms timestamp
   const steps = new Map<string, number>() // sessionId -> current loop step number
@@ -370,7 +378,7 @@ export function createRecorder(
                   order: -1,
                 })
               }
-            } else if (record.t === 'edit' && Number.isFinite(Number(record.at))) {
+            } else if (record.t === 'edit' && record.verdict !== 'reject' && Number.isFinite(Number(record.at))) {
               const prev = lastEditAt.get(record.skill) ?? 0
               if (Number(record.at) > prev) lastEditAt.set(record.skill, Number(record.at))
             }
@@ -441,6 +449,7 @@ export function createRecorder(
     step: number | undefined,
     origin: string | null,
     agentName?: string | null,
+    explicitWindowId?: string,
   ): void {
     const current = state.windows[state.windows.length - 1]
     if (current) {
@@ -457,7 +466,7 @@ export function createRecorder(
     }
     const meta = metaFor(sessionId)
     state.windows.push({
-      windowId: `${sessionId}:${callId}`,
+      windowId: explicitWindowId ?? `${sessionId}:${callId}`,
       sessionId,
       skill,
       toolCalls: 0,
@@ -657,104 +666,104 @@ export function createRecorder(
    * record per windowId). This keeps ratings durable without an unbounded
    * in-memory index.
    */
-  async function repairPersistedFeedback(sessionId: string, messageId: string, deleted = false): Promise<void> {
-    try {
-      const records = await store.readAll()
-      const latestByWindow = new Map<string, Record<string, unknown>>()
-      let legacyIndex = 0
-      for (const record of records) {
-        if (!record || typeof record !== 'object') continue
-        if (record.t !== 'window' || record.sessionId !== sessionId) continue
-        const key =
-          typeof record.windowId === 'string' && record.windowId.length > 0
-            ? `id:${record.windowId}`
-            : `legacy:${legacyIndex++}`
-        latestByWindow.set(key, record as Record<string, unknown>)
-      }
-      if (latestByWindow.size === 0) return
-      const current = deleted ? null : (feedbackByMessage.get(`${sessionId}|${messageId}`) ?? null)
-      for (const target of latestByWindow.values()) {
-        const ids = (Array.isArray(target.messageIds) ? target.messageIds : []).filter(
-          (id): id is string => typeof id === 'string',
-        )
-        if (!ids.includes(messageId)) continue
-        const existingAggregate = storedFeedbackAggregate(target.feedback)
-        const storedItems = storedFeedbackItems(target.feedbackItems)
-        if (storedItems === null) {
-          // Legacy window without per-message breakdown. A single-message
-          // window can replace its old contribution exactly (counts, message
-          // category and the first note, which was the message note). For a
-          // multi-message window the old aggregate cannot be mapped back to
-          // messages, so the first update replaces the ambiguous aggregate with
-          // the current item plus explicit session:* categories; no old rating
-          // is ever double-counted. Later updates are exact via feedbackItems.
-          const singleMessage = ids.length === 1 && ids[0] === messageId
-          const messageFeedback = emptyFeedback()
-          if (current) {
-            if (current.rating === 'positive') messageFeedback.positive += 1
-            else if (current.rating === 'negative') messageFeedback.negative += 1
-            if (current.category) {
-              messageFeedback.categories[current.category] = (messageFeedback.categories[current.category] ?? 0) + 1
-            }
-            if (current.note && messageFeedback.notes.length < 4) messageFeedback.notes.push(noteText(current.note))
-          }
-          const sessionFeedback = emptyFeedback()
-          if (existingAggregate) {
-            for (const [category, count] of Object.entries(existingAggregate.categories)) {
-              if (!category.startsWith('session:')) continue
-              sessionFeedback.categories[category] = count
-            }
-            if (singleMessage) {
-              const remaining = [...existingAggregate.notes]
-              // The old message note was recorded before any session notes
-              // when the message had a rating.
-              if (existingAggregate.positive + existingAggregate.negative > 0 && remaining.length > 0) {
-                remaining.shift()
+  let repairQueue: Promise<void> = Promise.resolve()
+
+  function repairPersistedFeedback(sessionId: string, messageId: string, deleted = false): Promise<void> {
+    const run = async () => {
+      try {
+        const records = await store.readAll()
+        const latestByWindow = new Map<string, Record<string, unknown>>()
+        for (const record of records) {
+          if (!record || typeof record !== 'object') continue
+          if (record.t !== 'window' || record.sessionId !== sessionId) continue
+          if (typeof record.windowId !== 'string' || record.windowId.length === 0) continue
+          latestByWindow.set(record.windowId, record as Record<string, unknown>)
+        }
+        if (latestByWindow.size === 0) return
+        const current = deleted ? null : (feedbackByMessage.get(`${sessionId}|${messageId}`) ?? null)
+        // A delete raced ahead of this put before readAll finished: do not
+        // re-append stale storedItems and resurrect the deleted rating.
+        if (!deleted && !current) return
+        for (const target of latestByWindow.values()) {
+          const ids = (Array.isArray(target.messageIds) ? target.messageIds : []).filter(
+            (id): id is string => typeof id === 'string',
+          )
+          if (!ids.includes(messageId)) continue
+          const existingAggregate = storedFeedbackAggregate(target.feedback)
+          const storedItems = storedFeedbackItems(target.feedbackItems)
+          const existingSession = storedFeedbackAggregate(target.feedbackSession)
+          if (storedItems === null && existingSession === null) {
+            // Legacy window without per-message breakdown or feedbackSession.
+            const singleMessage = ids.length === 1 && ids[0] === messageId
+            const messageFeedback = emptyFeedback()
+            if (current) {
+              if (current.rating === 'positive') messageFeedback.positive += 1
+              else if (current.rating === 'negative') messageFeedback.negative += 1
+              if (current.category) {
+                messageFeedback.categories[current.category] = (messageFeedback.categories[current.category] ?? 0) + 1
               }
-              for (const note of remaining) {
-                if (sessionFeedback.notes.length >= 4) break
-                sessionFeedback.notes.push(note)
+              if (current.note && messageFeedback.notes.length < 4) messageFeedback.notes.push(noteText(current.note))
+            }
+            const sessionFeedback = emptyFeedback()
+            if (existingAggregate) {
+              for (const [category, count] of Object.entries(existingAggregate.categories)) {
+                if (!category.startsWith('session:')) continue
+                sessionFeedback.categories[category] = count
+              }
+              if (singleMessage) {
+                const remaining = [...existingAggregate.notes]
+                // The old message note was recorded before any session notes
+                // when the message had a rating.
+                if (existingAggregate.positive + existingAggregate.negative > 0 && remaining.length > 0) {
+                  remaining.shift()
+                }
+                for (const note of remaining) {
+                  if (sessionFeedback.notes.length >= 4) break
+                  sessionFeedback.notes.push(note)
+                }
               }
             }
+            const feedback = mergeFeedback(messageFeedback, sessionFeedback)
+            const outItems: Record<string, StoredFeedbackItem> = {}
+            if (current) {
+              outItems[messageId] = {
+                rating: current.rating === 'negative' ? 'negative' : 'positive',
+                category: current.category,
+                note: current.note ? noteText(current.note) : null,
+              }
+            }
+            await store.append({
+              ...target,
+              feedback: hasFeedback(feedback) ? feedback : undefined,
+              feedbackItems: outItems,
+              feedbackSession: hasFeedback(sessionFeedback) ? sessionFeedback : undefined,
+            })
+            continue
           }
-          const feedback = mergeFeedback(messageFeedback, sessionFeedback)
-          const outItems: Record<string, StoredFeedbackItem> = {}
-          if (current) {
-            outItems[messageId] = {
+          const items: Record<string, StoredFeedbackItem> = { ...(storedItems ?? {}) }
+          if (deleted) delete items[messageId]
+          else if (current) {
+            items[messageId] = {
               rating: current.rating === 'negative' ? 'negative' : 'positive',
               category: current.category,
               note: current.note ? noteText(current.note) : null,
             }
           }
+          const messageFeedback = feedbackFromStoredItems(ids, items)
+          const feedback = existingSession ? mergeFeedback(messageFeedback, existingSession) : messageFeedback
           await store.append({
             ...target,
             feedback: hasFeedback(feedback) ? feedback : undefined,
-            feedbackItems: Object.keys(outItems).length > 0 ? outItems : undefined,
-            feedbackSession: hasFeedback(sessionFeedback) ? sessionFeedback : undefined,
+            feedbackItems: items,
+            feedbackSession: existingSession && hasFeedback(existingSession) ? existingSession : undefined,
           })
-          continue
         }
-        const items: Record<string, StoredFeedbackItem> = { ...storedItems }
-        if (deleted) delete items[messageId]
-        else if (current) {
-          items[messageId] = {
-            rating: current.rating === 'negative' ? 'negative' : 'positive',
-            category: current.category,
-            note: current.note ? noteText(current.note) : null,
-          }
-        }
-        const messageFeedback = feedbackFromStoredItems(ids, items)
-        const storedSession = storedFeedbackAggregate(target.feedbackSession)
-        const feedback = storedSession ? mergeFeedback(messageFeedback, storedSession) : messageFeedback
-        await store.append({
-          ...target,
-          feedback: hasFeedback(feedback) ? feedback : undefined,
-          feedbackItems: Object.keys(items).length > 0 ? items : undefined,
-        })
+      } catch {
+        // telemetry must never break the host
       }
-    } catch {
-      // telemetry must never break the host
     }
+    repairQueue = repairQueue.then(run, run)
+    return repairQueue
   }
 
   function failureStatus(data: Host): string {
@@ -809,13 +818,15 @@ export function createRecorder(
       } catch {
         integrity = null
       }
+      const liveMaxLength =
+        typeof catalogDescriptionMaxLength === 'function'
+          ? catalogDescriptionMaxLength()
+          : config.catalogDescriptionMaxLength
       const profile = staticProfile(summary, definition, {
         integrity,
         catalogDescription: catalog?.description,
         catalogComplete: catalog?.complete ?? resolved?.catalogComplete,
-        ...(typeof config.catalogDescriptionMaxLength === 'number'
-          ? { catalogDescriptionMaxLength: config.catalogDescriptionMaxLength }
-          : {}),
+        ...(typeof liveMaxLength === 'number' ? { catalogDescriptionMaxLength: liveMaxLength } : {}),
       })
       if (!profile) return
       await ensureFingerprintSeed()
@@ -830,6 +841,7 @@ export function createRecorder(
       if (!stale) {
         const prevFingerprint = previous?.fingerprint
         const sameScheme = Boolean(prevFingerprint && prevFingerprint.slice(0, 2) === fingerprint.slice(0, 2))
+        lastStaticFingerprint.set(skill, { fingerprint, at: eventAt, order: captureOrder })
         if (prevFingerprint && sameScheme && prevFingerprint !== fingerprint) {
           const recentEdit = lastEditAt.get(skill) ?? 0
           if (eventAt - recentEdit > EDIT_DEDUPE_MS) {
@@ -847,7 +859,6 @@ export function createRecorder(
             })
           }
         }
-        lastStaticFingerprint.set(skill, { fingerprint, at: eventAt, order: captureOrder })
       }
       await store.append({
         t: 'static',
@@ -960,7 +971,7 @@ export function createRecorder(
         turn: turns.get(sessionId),
         windowId,
       })
-      openWindow(state, skill, sessionId, id, steps.get(sessionId), originOf(agent), agentNameOf(agent))
+      openWindow(state, skill, sessionId, id, steps.get(sessionId), originOf(agent), agentNameOf(agent), windowId)
       trackStatic(
         captureStatic(skill, agent, undefined, undefined, catalogHint(sessionId, skill), {
           windowId,
@@ -1033,6 +1044,28 @@ export function createRecorder(
         // ignore
       }
       return next()
+    }),
+  )
+
+  // DSH >= 0.3.0-rc.4 replaced agent/request-error with agent/request-finish.
+  // Only count failed/aborted attempts and always delegate via next().
+  offs.push(
+    ctx.on('agent/request-finish', (payload: Host, next: () => unknown) => {
+      try {
+        const kind = payload?.reason?.kind
+        if (kind === 'error' || kind === 'aborted') {
+          const sessionId = payload && payload.agent ? String(payload.agent.id) : null
+          if (sessionId) {
+            const state = sessions.get(sessionId)
+            if (state && state.windows.length > 0) {
+              for (const w of state.windows) w.llmRetries += 1
+            }
+          }
+        }
+      } catch {
+        // ignore
+      }
+      return typeof next === 'function' ? next() : undefined
     }),
   )
 
@@ -1356,6 +1389,7 @@ export function createRecorder(
               known = true
             }
             for (const entry of retired.values()) {
+              if (entry.window.sessionId !== sessionId) continue
               if (!entry.window.messageIds.includes(messageId)) continue
               refreshFeedback(entry.window)
               persist(entry.window, entry.reason)
@@ -1376,6 +1410,7 @@ export function createRecorder(
               known = true
             }
             for (const entry of retired.values()) {
+              if (entry.window.sessionId !== sessionId) continue
               if (!entry.window.messageIds.includes(messageId)) continue
               refreshFeedback(entry.window)
               persist(entry.window, entry.reason)
@@ -1394,6 +1429,7 @@ export function createRecorder(
                 w.sessionFeedback.categories[`session:${category}`] =
                   (w.sessionFeedback.categories[`session:${category}`] ?? 0) + 1
               refreshFeedback(w)
+              if (w.flushed || w.turnEnded) persist(w, w.lastPersistReason ?? 'feedback')
             })
             break
           }
@@ -1483,13 +1519,16 @@ export function createRecorder(
   return {
     /** Await every write queued so far (used by tests and by the snapshot flush). */
     async flush() {
+      await repairQueue
       await store.queue
       if (pendingStatics.size > 0) await Promise.allSettled([...pendingStatics])
+      await repairQueue
       await store.queue
     },
     async dispose() {
       for (const sessionId of [...stepStats.keys()]) flushStep(sessionId, 'dispose')
       for (const state of sessions.values()) closeWindows(state, 'dispose')
+      await repairQueue
       sessions.clear()
       steps.clear()
       turns.clear()

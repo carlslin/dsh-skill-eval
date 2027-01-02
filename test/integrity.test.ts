@@ -120,3 +120,10 @@ test('script-like paths inside URLs are not reported as missing local references
   const result = await checkReferences({ baseDir: '/skills/x', content, stat: fakeStat([]) })
   assert.deepEqual(result, { checked: 0, missing: [], ok: true })
 })
+
+test('explicit ./ relative references are checked while URL paths remain ignored', async () => {
+  const content = 'Run ./scripts/setup.sh and read ./references/guide.md (not https://example.com/scripts/web.sh).'
+  const broken = await checkReferences({ baseDir: '/skills/x', content, stat: fakeStat([]) })
+  assert.ok(broken)
+  assert.deepEqual(broken.missing.sort(), ['references/guide.md', 'scripts/setup.sh'])
+})

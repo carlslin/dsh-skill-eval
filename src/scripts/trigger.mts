@@ -11,7 +11,7 @@
  * accuracy/precision/recall plus per-case results. Exit code 1 when any case
  * fails, so it can be used as a CI gate.
  */
-import { readFile, writeFile } from 'node:fs/promises'
+import { readFile, stat, writeFile } from 'node:fs/promises'
 import process from 'node:process'
 import { createAnalyzer } from '../lib/report.ts'
 import { judgeTriggers, type TriggerCase, type TriggerSkill } from '../lib/trigger.ts'
@@ -32,7 +32,9 @@ function parse(argv: string[]): Options {
     const arg = argv[i]
     const value = () => {
       const next = argv[i + 1]
-      if (next === undefined || next.startsWith('--')) throw new Error(`${arg} requires a value`)
+      if (next === undefined || next.trim().length === 0 || next.startsWith('--')) {
+        throw new Error(`${arg} requires a value`)
+      }
       i += 1
       return next
     }
@@ -139,6 +141,17 @@ function markdown(audit: ReturnType<typeof judgeTriggers>): string {
 }
 
 const options = parse(process.argv.slice(2))
+if (options.dataDir) {
+  try {
+    const info = await stat(options.dataDir)
+    if (!info.isDirectory()) throw new Error(`--data-dir is not a directory: ${options.dataDir}`)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      throw new Error(`--data-dir not found: ${options.dataDir}`, { cause: error })
+    }
+    throw error
+  }
+}
 const cases = parseCases(await readFile(options.cases, 'utf8'))
 const skills = options.catalog
   ? (JSON.parse(await readFile(options.catalog, 'utf8')) as TriggerSkill[])

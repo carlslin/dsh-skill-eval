@@ -18,7 +18,7 @@
  */
 import path from 'node:path'
 import z from '@deepseek-ai/schemastery'
-import { catalogDescriptionMaxLengthOf, createAnalyzer } from './lib/report.ts'
+import { catalogDescriptionMaxLengthOf, createAnalyzer, resolveSkillLookupAttempts } from './lib/report.ts'
 import { DEFAULT_THRESHOLDS, DEFAULT_WEIGHTS_PERCENT } from './lib/score.ts'
 import { createRecorder } from './lib/recorder.ts'
 import type { ResolveSkill } from './lib/recorder.ts'
@@ -35,6 +35,7 @@ import {
   SETTINGS_FILE,
 } from './lib/settings.ts'
 import { createInspectProvider } from './lib/inspect.ts'
+import { detectLegacyProfileDataSync } from './lib/migrate.ts'
 import { createSnapshots } from './lib/snapshot.ts'
 import { resolveDataDir } from './lib/store.ts'
 import { renderHtml, resolveLang } from './lib/render.ts'
@@ -259,10 +260,7 @@ function log(ctx: Host, level: 'info' | 'warn', message: string): void {
 
 function makeResolveSkill(ctx: Host): ResolveSkill {
   return async (skillName, agent, signal) => {
-    const attempts = [
-      { scope: agent, signal },
-      { scope: agent, signal, cwd: process.cwd() },
-    ]
+    const attempts = await resolveSkillLookupAttempts(ctx, agent, signal)
     for (const options of attempts) {
       try {
         // snapshot() keeps the discovery-completeness flag list() drops; an
@@ -315,6 +313,13 @@ export function apply(ctx: Host, config: PluginConfig): void {
   // saved (nor silently disappear without a warning).
   const refreshSettingsDiagnostics = () => {
     const normalized = normalizeSettings(settingsDir ? loadSettingsSync(settingsDir) : {}, cfg)
+    const weightError = effectiveWeightError(normalized.values, (cfg.weights ?? {}) as Record<string, unknown>)
+    if (weightError && !normalized.errors.some((item) => item.key === 'weights.total')) {
+      normalized.errors.push(weightError)
+      for (const key of Object.keys(normalized.values)) {
+        if (key.startsWith('weights.')) delete normalized.values[key]
+      }
+    }
     DIAGNOSTICS.settings = normalized.values
     DIAGNOSTICS.settingsErrors = normalized.errors
     return normalized
@@ -340,6 +345,14 @@ export function apply(ctx: Host, config: PluginConfig): void {
         'warn',
         `skill-eval ignored ${errors.length} invalid saved setting(s): ${errors.map((item) => item.key).join(', ')}`,
       )
+    const initialLegacy = detectLegacyProfileDataSync(settingsDir)
+    if (initialLegacy) {
+      log(
+        ctx,
+        'warn',
+        `legacy telemetry found in ${initialLegacy.fromDir}; run "${initialLegacy.command}" or "/skill-eval migrate" to import into ${initialLegacy.toDir}`,
+      )
+    }
   } catch (error) {
     log(ctx, 'warn', `skill-eval settings load failed: ${error instanceof Error ? error.message : String(error)}`)
   }
@@ -353,12 +366,12 @@ export function apply(ctx: Host, config: PluginConfig): void {
   const rememberAgent = (agent: Host | undefined | null) => {
     if (!agent) return
     const origin = agent?.session?.header?.origin
-    if (origin === 'subagent') return
+    if (origin === 'subagent' || origin === 'child') return
     lastAgent = agent
   }
   ctx.effect(() => {
     const offs: Array<() => void> = []
-    const listen = (name: string, fn: (payload: Host) => void) => {
+    const listen = (name: string, fn: (...args: Host[]) => unknown) => {
       try {
         const off = ctx.on(name, fn)
         if (typeof off === 'function') offs.push(off)
@@ -366,9 +379,18 @@ export function apply(ctx: Host, config: PluginConfig): void {
         // best effort
       }
     }
-    listen('agent/pre-step', (payload) => rememberAgent(payload?.agent))
-    listen('agent/turn-stopping', (payload) => rememberAgent(payload?.agent))
+    listen('agent/pre-step', (payload, next) => {
+      rememberAgent(payload?.agent)
+      return typeof next === 'function' ? next() : undefined
+    })
+    listen('agent/turn-stopping', (payload) => {
+      rememberAgent(payload?.agent)
+    })
+    listen('agent/disposed', (payload) => {
+      if (payload?.agent && payload.agent === lastAgent) lastAgent = undefined
+    })
     return () => {
+      lastAgent = undefined
       for (const off of offs) safe(off)()
     }
   }, 'skill-eval: agent scope')
@@ -398,14 +420,11 @@ export function apply(ctx: Host, config: PluginConfig): void {
     log(ctx, 'warn', `skill-eval store write failed: ${message}`)
   }
 
-  const recorder = createRecorder(
-    ctx,
-    { ...cfg, catalogDescriptionMaxLength: catalogDescriptionMaxLengthOf(ctx) },
-    {
-      store: analyzer.store,
-      resolveSkill: makeResolveSkill(ctx),
-    },
-  )
+  const recorder = createRecorder(ctx, cfg, {
+    store: analyzer.store,
+    resolveSkill: makeResolveSkill(ctx),
+    catalogDescriptionMaxLength: () => catalogDescriptionMaxLengthOf(ctx),
+  })
 
   ctx.effect(
     () => () => {
@@ -441,7 +460,7 @@ export function apply(ctx: Host, config: PluginConfig): void {
         // make the writer pick whatever turnLoads is globally newest.
         const sessionId = payload?.agent ? String(payload.agent.id) : null
         const turn = typeof payload?.turn === 'number' ? payload.turn : null
-        snapshots.request(sessionId ? { sessionId, turn } : null)
+        snapshots.request(sessionId ? { sessionId, turn, scope: payload?.agent } : null)
       } catch {
         // intentionally ignored: snapshot request is best effort on turn stop
       }
@@ -527,19 +546,30 @@ export function apply(ctx: Host, config: PluginConfig): void {
           return runReview(analyzer, args)
         },
       })
-      return () => safe(dispose)
+      return safe(dispose)
     }, 'skill-eval: review tool')
   }
 
   if (cfg.registerCommand !== false) {
-    registerSkillEvalCommand(ctx, analyzer, cfg as Record<string, unknown>, () => ({
-      reportDir: cfg.reportDir,
-      settingsDir,
-      settingsKeys: SETTINGS_FIELDS.map((field) => field.key),
-      manifestUrl,
-      moduleVersion: PLUGIN_VERSION,
-      diagnostics: DIAGNOSTICS,
-    }))
+    registerSkillEvalCommand(
+      ctx,
+      scopedAnalyzer,
+      cfg as Record<string, unknown>,
+      () => ({
+        reportDir: cfg.reportDir,
+        settingsDir,
+        settingsKeys: SETTINGS_FIELDS.map((field) => field.key),
+        manifestUrl,
+        moduleVersion: PLUGIN_VERSION,
+        diagnostics: DIAGNOSTICS,
+        onMigrated: () => {
+          const { values } = refreshSettingsDiagnostics()
+          applySettings(cfg, values)
+          analyzer.invalidate()
+        },
+      }),
+      rememberAgent,
+    )
   }
 
   if (cfg.webDashboard !== false) {
@@ -575,6 +605,7 @@ export function apply(ctx: Host, config: PluginConfig): void {
         inspectProvider: Boolean(DIAGNOSTICS.inspectProvider),
         settingsFile: DIAGNOSTICS.settingsFile ?? null,
         warnings: DIAGNOSTICS.warnings.length,
+        legacyMigration: detectLegacyProfileDataSync(settingsDir),
       }
     }
 
@@ -641,6 +672,21 @@ export function apply(ctx: Host, config: PluginConfig): void {
       }
     }
 
+    let settingsWriteQueue: Promise<void> = Promise.resolve()
+    const runSettingsWrite = async <T>(fn: () => Promise<T>): Promise<T> => {
+      const previous = settingsWriteQueue
+      let release!: () => void
+      settingsWriteQueue = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      await previous
+      try {
+        return await fn()
+      } finally {
+        release()
+      }
+    }
+
     const handleConfig = async (req: Host, res: Host, url: URL, pageBase = base) => {
       const lang = resolveLang(req.headers?.['accept-language'], url.searchParams.get('lang'))
       const send = (status: number, html: string) => {
@@ -659,17 +705,21 @@ export function apply(ctx: Host, config: PluginConfig): void {
           }
           const body = await readBody(req)
           const submitted = parseFormSettings(body)
-          const { values, errors } = normalizeSettings(submitted, cfg)
-          const weightError = effectiveWeightError(values, (cfg.weights ?? {}) as Record<string, unknown>)
-          if (weightError) errors.push(weightError)
-          if (errors.length > 0) {
-            send(400, renderConfigHtml({ config: cfg, base: pageBase, errors, lang }))
+          const result = await runSettingsWrite(async () => {
+            const { values, errors } = normalizeSettings(submitted, cfg)
+            const weightError = effectiveWeightError(values, (cfg.weights ?? {}) as Record<string, unknown>)
+            if (weightError && !errors.some((item) => item.key === 'weights.total')) errors.push(weightError)
+            if (errors.length > 0) return { saved: false as const, errors }
+            if (settingsDir) await updateSettings(settingsDir, values)
+            applySettings(cfg, values)
+            analyzer.invalidate()
+            refreshSettingsDiagnostics()
+            return { saved: true as const, errors: [] }
+          })
+          if (!result.saved) {
+            send(400, renderConfigHtml({ config: cfg, base: pageBase, errors: result.errors, lang }))
             return
           }
-          if (settingsDir) await updateSettings(settingsDir, values)
-          applySettings(cfg, values)
-          analyzer.invalidate()
-          refreshSettingsDiagnostics()
           send(200, renderConfigHtml({ config: cfg, base: pageBase, saved: true, lang }))
           return
         }
@@ -711,17 +761,21 @@ export function apply(ctx: Host, config: PluginConfig): void {
             return
           }
           const body = await readJsonBody(req)
-          const { values, errors } = normalizeSettings(body, cfg)
-          const weightError = effectiveWeightError(values, (cfg.weights ?? {}) as Record<string, unknown>)
-          if (weightError) errors.push(weightError)
-          if (errors.length > 0) {
-            send(400, { saved: false, errors, values: settingsPayload().values })
+          const result = await runSettingsWrite(async () => {
+            const { values, errors } = normalizeSettings(body, cfg)
+            const weightError = effectiveWeightError(values, (cfg.weights ?? {}) as Record<string, unknown>)
+            if (weightError && !errors.some((item) => item.key === 'weights.total')) errors.push(weightError)
+            if (errors.length > 0) return { saved: false as const, errors }
+            if (settingsDir) await updateSettings(settingsDir, values)
+            applySettings(cfg, values)
+            analyzer.invalidate()
+            refreshSettingsDiagnostics()
+            return { saved: true as const, errors: [] }
+          })
+          if (!result.saved) {
+            send(400, { saved: false, errors: result.errors, values: settingsPayload().values })
             return
           }
-          if (settingsDir) await updateSettings(settingsDir, values)
-          applySettings(cfg, values)
-          analyzer.invalidate()
-          refreshSettingsDiagnostics()
           send(200, { saved: true, errors: [], values: settingsPayload().values })
           return
         }
@@ -766,7 +820,7 @@ export function apply(ctx: Host, config: PluginConfig): void {
             )
             return () => {}
           }
-          return () => safe(dispose)
+          return safe(dispose)
         }, 'skill-eval: settings route')
       })
     for (const routePath of dataPaths)
@@ -796,7 +850,7 @@ export function apply(ctx: Host, config: PluginConfig): void {
             )
             return () => {}
           }
-          return () => safe(dispose)
+          return safe(dispose)
         }, 'skill-eval: data route')
       })
 
@@ -810,8 +864,14 @@ export function apply(ctx: Host, config: PluginConfig): void {
     const boardVersion = PLUGIN_VERSION || null
     const versionedBase = boardVersion ? `${base}/board/${boardVersion}` : null
     const configAt = (pageBase: string) => async (req: Host, res: Host) => {
-      const origin = `http://${req.headers?.host ?? 'localhost'}`
-      await handleConfig(req, res, new URL(req.url ?? `${pageBase}/config`, origin), pageBase)
+      let url: URL
+      try {
+        const origin = `http://${req.headers?.host ?? 'localhost'}`
+        url = new URL(req.url ?? `${pageBase}/config`, origin)
+      } catch {
+        url = new URL(`${pageBase}/config`, 'http://localhost')
+      }
+      await handleConfig(req, res, url, pageBase)
     }
     // Each route renders links/actions against its OWN base: the versioned page
     // must post to the versioned config route, otherwise a hot reload sends the
@@ -841,7 +901,7 @@ export function apply(ctx: Host, config: PluginConfig): void {
             )
             return () => {}
           }
-          return () => safe(dispose)
+          return safe(dispose)
         }, 'skill-eval: page route')
       })
 
@@ -867,6 +927,11 @@ export function apply(ctx: Host, config: PluginConfig): void {
                 }
                 if (url.pathname.replace(/\/$/, '').endsWith('/config')) {
                   await handleConfig(req, res, url)
+                  return
+                }
+                if (!trustedRead(req)) {
+                  res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' })
+                  res.end('cross-site board read rejected')
                   return
                 }
                 let sinceMs: number | undefined
@@ -902,7 +967,7 @@ export function apply(ctx: Host, config: PluginConfig): void {
           )
           return () => {}
         }
-        return () => safe(dispose)
+        return safe(dispose)
       }, 'skill-eval: dashboard')
     })
   }
@@ -935,7 +1000,7 @@ export function apply(ctx: Host, config: PluginConfig): void {
             ? ''
             : 'Skill telemetry is recorded for every `skill` load. When asked how a skill performed or how to improve it, call `skill_eval_report` (pass {"skill":"<name>"} for one skill) and act on the cited fixes instead of guessing. Before editing a skill named in the report, screen the change with `skill_eval_review` (leakage critic) and record the hypothesis; ask `skill_eval_report` with view:"loop" for the next step and view:"validity" for what the evidence can and cannot support.',
       })
-      return () => safe(stop)
+      return safe(stop)
     }, 'skill-eval: prompt section')
   })
 

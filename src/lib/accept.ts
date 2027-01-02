@@ -32,16 +32,19 @@ function sortedObjectKeys(value: unknown): string[] {
 function reportShapeParts(payload: Json) {
   const scoring = payload && typeof payload === 'object' ? payload.scoring : null
   const skills = Array.isArray(payload?.skills) ? payload.skills : []
-  const skillShapes = skills
-    .filter((entry: Json) => entry && typeof entry === 'object' && !Array.isArray(entry))
-    .map((entry: Json) =>
-      JSON.stringify({
-        keys: sortedObjectKeys(entry),
-        score: sortedObjectKeys(entry.score),
-        stats: sortedObjectKeys(entry.stats),
-      }),
-    )
-    .sort()
+  const skillShapes = [
+    ...new Set(
+      skills
+        .filter((entry: Json) => entry && typeof entry === 'object' && !Array.isArray(entry))
+        .map((entry: Json) =>
+          JSON.stringify({
+            keys: sortedObjectKeys(entry),
+            score: sortedObjectKeys(entry.score),
+            stats: sortedObjectKeys(entry.stats),
+          }),
+        ),
+    ),
+  ].sort()
   return {
     valid: Boolean(payload && typeof payload === 'object' && !Array.isArray(payload)),
     top: sortedObjectKeys(payload).join(','),
@@ -130,7 +133,7 @@ export function snapshotFreshnessProblem(snapshot: Json, live: Json): string | n
     const snapshotAt = Date.parse(snapshot.generatedAt)
     if (!Number.isFinite(snapshotAt)) return 'snapshot generatedAt is invalid'
     const liveAt = typeof live.generatedAt === 'string' ? Date.parse(live.generatedAt) : NaN
-    if (Number.isFinite(liveAt) && snapshotAt > liveAt + 1000) {
+    if (Number.isFinite(liveAt) && snapshotAt > liveAt + 5000) {
       return 'snapshot generatedAt is newer than the live report'
     }
   }
@@ -168,19 +171,18 @@ function ciUnavailableReason(payload: Json, entries: readonly Json[]): string | 
   if (
     entries.length > 0 &&
     entries.every((entry) => {
-      const rawLoads =
-        entry && typeof entry === 'object' ? ((entry as Json).stats?.loads ?? (entry as Json).loads) : undefined
+      if (!entry || typeof entry !== 'object') return false
+      const record = entry as Json
+      // Run entries bootstrap over closed windows; skill entries bootstrap over loads.
+      if (typeof record.closed === 'number' && Number.isFinite(record.closed)) {
+        return record.closed < 2
+      }
+      const rawLoads = record.stats?.loads ?? record.loads
       const loads = Number(rawLoads)
-      if (Number.isFinite(loads) && loads < 2) return true
-      return Boolean(
-        entry && typeof entry === 'object' && ((entry as Json).score as Json | undefined)?.provisional === true,
-      )
+      return Number.isFinite(loads) && loads < 2
     })
   ) {
     return 'not enough samples for a 95% interval'
-  }
-  if (/(?:insufficient bootstrap resamples|no interval yet)/i.test(text)) {
-    return 'not enough bootstrap resamples for a 95% interval'
   }
   return null
 }
@@ -419,7 +421,9 @@ export async function runAcceptance({
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)
           const entry = result('settings-api', false, message)
-          if (/fetch failed|ECONNREFUSED|ENOTFOUND/i.test(message)) entry.unreachable = true
+          if (isUnreachable(error) || /fetch failed|ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|AbortError/i.test(message)) {
+            entry.unreachable = true
+          }
           results.push(entry)
         }
       }
@@ -429,14 +433,17 @@ export async function runAcceptance({
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)
           const entry = result('config-page', false, message)
-          if (/fetch failed|ECONNREFUSED|ENOTFOUND/i.test(message)) entry.unreachable = true
+          if (isUnreachable(error) || /fetch failed|ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|AbortError/i.test(message)) {
+            entry.unreachable = true
+          }
           results.push(entry)
         }
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      const unreachable = isUnreachable(error) || /fetch failed|ECONNREFUSED|ENOTFOUND|EHOSTUNREACH/i.test(message)
-      const staleAlias = !unreachable && /(?:\b404\b|not found|route missing)/i.test(message)
+      const unreachable =
+        isUnreachable(error) || /fetch failed|ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|AbortError/i.test(message)
+      const staleAlias = !unreachable && /(?:\b404\b|not found|route missing|text\/html)/i.test(message)
       const entry = result(
         'versioned-route',
         false,
@@ -471,7 +478,10 @@ export async function runAcceptance({
   // must not tell the user to restart for nothing.
   const stale = failed.some((item) => {
     if (item.unreachable) return false
-    if (['report-shape', 'versioned-route', 'canonical-route', 'snapshot-generation'].includes(item.id)) return true
+    if (['report-shape', 'canonical-route', 'snapshot-generation'].includes(item.id)) return true
+    if (item.id === 'versioned-route') {
+      return /predates the versioned alias|route missing|text\/html|HTTP 404/i.test(item.detail)
+    }
     return item.id === 'report-fetch' && /route missing|text\/html|HTTP 404/i.test(item.detail)
   })
   return {

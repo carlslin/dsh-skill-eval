@@ -35,6 +35,7 @@ function ReportOverlay() {
     if (!root) return
     const nodes = [...root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)].filter(
       (node) =>
+        node.tabIndex >= 0 &&
         !(node as HTMLButtonElement).disabled &&
         !node.hidden &&
         !node.closest('[hidden]') &&
@@ -75,7 +76,7 @@ function ReportOverlay() {
     // statistics right after the turn settles.
     const timer = setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
-      load()
+      load({ force: false })
     }, REFRESH_MS)
     return () => {
       window.removeEventListener('keydown', onKey)

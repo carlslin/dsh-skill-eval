@@ -333,6 +333,7 @@ export class EventStore {
       cache.mtimeMs !== before.mtimeMs ||
       cache.ctimeMs !== before.ctimeMs
     ) {
+      this.cache = null
       return
     }
     if (after.ino !== before.ino) {
@@ -524,6 +525,7 @@ export class EventStore {
         return [...cache.records]
       }
       const rawBuf = await handle.readFile()
+      const stAfter = await handle.stat()
       const raw = rawBuf.toString('utf8')
       const lines = raw.split('\n')
       const out: StoredRecord[] = []
@@ -536,12 +538,16 @@ export class EventStore {
           // torn write — ignore
         }
       }
-      this.cache = {
-        ino: st.ino,
-        size: rawBuf.length,
-        mtimeMs: st.mtimeMs,
-        ctimeMs: st.ctimeMs,
-        records: out,
+      if (stAfter.ino === st.ino && stAfter.size === rawBuf.length) {
+        this.cache = {
+          ino: stAfter.ino,
+          size: rawBuf.length,
+          mtimeMs: stAfter.mtimeMs,
+          ctimeMs: stAfter.ctimeMs,
+          records: out,
+        }
+      } else {
+        this.cache = null
       }
       return [...out]
     } finally {
@@ -562,7 +568,7 @@ export class EventStore {
   async stamp(): Promise<string> {
     try {
       const st = await fs.stat(this.file)
-      return `${st.mtimeMs}:${st.size}`
+      return `${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`
     } catch {
       return 'missing'
     }

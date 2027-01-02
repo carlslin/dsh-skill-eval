@@ -208,6 +208,8 @@ test('unreviewed auto-edits are exposed separately and not counted as screened',
   assert.equal(validity.ledger.warn, 0)
   assert.equal(validity.ledger.reject, 1)
   assert.equal(validity.ledger.unreviewed, 1)
+  assert.equal(validity.ledger.withHypothesis, 1)
+  assert.deepEqual({ ...validity.ledger.dimensions }, { static: 1, reliability: 1 })
   const text = renderValidityMarkdown(validity)
   assert.match(text, /ledger: 2 edit\(s\) screened — 1 accept · 0 warn · 1 reject · 1 unreviewed/)
   assert.doesNotMatch(text, /3 edit\(s\) screened/)

@@ -101,9 +101,14 @@ export function createInspectProvider(analyzer: Pick<Analyzer, 'build' | 'buildO
       ],
     },
 
-    async query(method: string, input: { skill?: unknown } | null | undefined) {
+    async query(
+      method: string,
+      input: { skill?: unknown } | null | undefined,
+      context?: { agent?: unknown; signal?: AbortSignal },
+    ) {
+      const readOptions = context?.agent !== undefined ? { scope: context.agent } : {}
       if (method === 'summary') {
-        const report = await analyzer.build()
+        const report = await analyzer.build(readOptions)
         return {
           generatedAt: report.generatedAt,
           dataDir: report.dataDir,
@@ -115,12 +120,12 @@ export function createInspectProvider(analyzer: Pick<Analyzer, 'build' | 'buildO
       if (method === 'skill') {
         const name = input && typeof input.skill === 'string' ? input.skill : ''
         if (name.length === 0) throw new Error('skill-eval inspect: "skill" is required')
-        const entry = await analyzer.buildOne(name)
+        const entry = await analyzer.buildOne(name, readOptions)
         if (!entry) throw new Error(`skill-eval inspect: no evidence recorded for "${name}"`)
         return entry
       }
       if (method === 'mcp') {
-        const report = await analyzer.build()
+        const report = await analyzer.build(readOptions)
         return {
           generatedAt: report.generatedAt,
           mcpServers: report.mcpServers ?? [],
@@ -128,15 +133,15 @@ export function createInspectProvider(analyzer: Pick<Analyzer, 'build' | 'buildO
         }
       }
       if (method === 'edits') {
-        const report = await analyzer.build()
+        const report = await analyzer.build(readOptions)
         return { generatedAt: report.generatedAt, edits: report.edits ?? [] }
       }
       if (method === 'runs') {
-        const report = await analyzer.build()
+        const report = await analyzer.build(readOptions)
         return { generatedAt: report.generatedAt, runs: report.runs ?? [] }
       }
       if (method === 'standard') {
-        const report = await analyzer.build()
+        const report = await analyzer.build(readOptions)
         return { scoring: report.scoring ?? null }
       }
       throw new Error(`skill-eval inspect: unknown method "${method}"`)

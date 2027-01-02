@@ -484,3 +484,38 @@ test('withFileLock does not delete a replacement lock owned by another holder', 
     await fsMod.rm(lockFile, { force: true })
   })
 })
+
+test('readAll detects same-size inode replacement and invalidates cache', async () => {
+  await withStore(async (store, dir) => {
+    const fsMod = await import('node:fs/promises')
+    const line1 = `${JSON.stringify({ t: 'skill', at: 1, sessionId: 's', skill: 'old-a', callId: 'c1', ok: true })}\n`
+    const line2 = `${JSON.stringify({ t: 'skill', at: 1, sessionId: 's', skill: 'new-b', callId: 'c1', ok: true })}\n`
+    assert.equal(Buffer.byteLength(line1), Buffer.byteLength(line2), 'lines must have identical byte size')
+    await writeFile(store.file, line1, 'utf8')
+    const first = await store.readAll()
+    assert.equal(first[0]?.skill, 'old-a')
+
+    const replacement = path.join(dir, 'replacement.jsonl')
+    await writeFile(replacement, line2, 'utf8')
+    await fsMod.rename(replacement, store.file)
+    const second = await store.readAll()
+    assert.equal(second[0]?.skill, 'new-b', 'inode change must invalidate read cache even with identical size')
+  })
+})
+
+test('rememberOwnAppend clears cache when post-append file metadata disagrees', async () => {
+  await withStore(async (store) => {
+    await store.append({ t: 'skill', at: 1, sessionId: 's', skill: 'first', callId: 'c1', ok: true })
+    assert.equal((await store.readAll()).length, 1)
+    // Externally append a record between cache fill and next store.append.
+    const external = `${JSON.stringify({ t: 'skill', at: 2, sessionId: 's', skill: 'external', callId: 'c2', ok: true })}\n`
+    await appendFile(store.file, external, 'utf8')
+    await store.append({ t: 'skill', at: 3, sessionId: 's', skill: 'third', callId: 'c3', ok: true })
+    const records = await store.readAll()
+    assert.deepEqual(
+      records.map((r) => r.skill),
+      ['first', 'external', 'third'],
+      'post-append mismatch must invalidate cache so external record is not hidden',
+    )
+  })
+})

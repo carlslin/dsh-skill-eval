@@ -189,5 +189,20 @@ test('exploration keeps only advice for the suggested dimension', () => {
     ['post-load-errors'],
   )
   assert.ok(plan.steps.some((step) => step.kind === 'edit'))
+  assert.equal(plan.steps[0].kind, 'explore')
   assert.match(plan.steps.find((step) => step.kind === 'review')?.detail ?? '', /dimension:"reliability"/)
+})
+
+test('exploration-only plan keeps priority impact instead of dropping to null', () => {
+  const plan = buildLoopPlan(
+    reportWith([
+      entry({ exploration: { stuck: 'static', suggestion: 'effectiveness', reason: 'last 2 edits targeted static' } }),
+    ]),
+  )
+  assert.equal(plan.chosen?.length, 0)
+  const impact = impactOf(plan)
+  assert.ok(impact && impact.score > 0)
+  const md = renderLoopBatchMarkdown([plan as never])
+  assert.match(md, /- explore:/)
+  assert.doesNotMatch(md, /- fix: none/)
 })

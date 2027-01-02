@@ -126,9 +126,11 @@ const CORRECTION_PATTERNS = [
 export function isCorrection(text: unknown): boolean {
   if (typeof text !== 'string' || text.length === 0) return false
   const t = text
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/~~~[\s\S]*?~~~/g, ' ')
     .trim()
     .replace(/没(?:有|什么)?问题/g, '')
-    .replace(/\bnothing(?:\s+is)?\s+wrong\b/gi, '')
+    .replace(/\bnothing(?:'s|\s+is)?\s+wrong\b/gi, '')
     .replace(/\bnot(?:\s+that)?\s+wrong\b/gi, '')
   if (t.trim().length === 0) return false
   return CORRECTION_PATTERNS.some((re) => re.test(t))

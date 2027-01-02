@@ -665,6 +665,7 @@ test('each skill and MCP issue copies on its own as a markdown fix task', async 
   assert.ok(skillButtons.length > 0, 'every skill advice item has its own copy button')
   await act(async () => {
     skillButtons[0].dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    await new Promise((resolve) => setTimeout(resolve, 0))
   })
   assert.equal(copied.length, 1)
   assert.match(copied[0], /^## 修复 技能 `pdf-tools`: /)
@@ -3236,5 +3237,198 @@ test('a slower older settings save cannot clear saving while a newer save is pen
   await act(async () => {
     second.root.unmount()
     first.root.unmount()
+  })
+})
+
+test('a GET settings refresh superseding an in-flight save does not deadlock saving=true', async () => {
+  let resolvePost!: (value: unknown) => void
+  const posts: Array<Promise<unknown>> = []
+  const { window, registrations, React } = await mountClient({
+    fetch: (url: string, init?: { method?: string }) => {
+      if (init?.method === 'POST') {
+        const pending = new Promise((resolve) => {
+          resolvePost = resolve
+        })
+        posts.push(pending)
+        return pending
+      }
+      if (String(url).includes('/settings')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          json: async () => ({
+            values: { minSamples: 3 },
+            fields: [
+              { key: 'minSamples', type: 'number', min: 1, max: 100, label: 'min samples', labelZh: '最小样本' },
+            ],
+          }),
+        })
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        json: async () => REPORT,
+      })
+    },
+  })
+  const RowConfig = registrations.find((item) => item.registration.name === 'plugins.bundle.config').Component
+  const first = createHost(window)
+  await act(async () => {
+    first.root.render(React.createElement(RowConfig))
+  })
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  })
+  const saveBtn = [...first.host.querySelectorAll('button')].find((node) =>
+    /保存|Save/.test(node.textContent || ''),
+  ) as HTMLButtonElement
+  await act(async () => {
+    saveBtn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  })
+  assert.ok(await waitFor(() => posts.length === 1, 500), 'save started')
+
+  // Remount triggers a GET that supersedes settingsGeneration while POST is still in flight.
+  const second = createHost(window)
+  await act(async () => {
+    second.root.render(React.createElement(RowConfig))
+  })
+  await act(async () => {
+    resolvePost({
+      ok: true,
+      status: 200,
+      headers: { get: () => 'application/json' },
+      json: async () => ({ saved: true, errors: [], values: { minSamples: 5 } }),
+    })
+    await new Promise((resolve) => setTimeout(resolve, 40))
+  })
+  const reopenedSave = [...second.host.querySelectorAll('button')].find((node) =>
+    /保存|Save|保存中/.test(node.textContent || ''),
+  ) as HTMLButtonElement
+  assert.equal(reopenedSave.disabled, false, 'form must not stay locked at saving=true after GET supersedes POST')
+  await act(async () => {
+    second.root.unmount()
+    first.root.unmount()
+  })
+})
+
+test('board shows legacy migration hint when default data exists on an empty profile', async () => {
+  const emptyWithHint = {
+    ...REPORT,
+    skills: [],
+    totals: { invocations: 0, skills: 0, closed: 0, open: 0, storeError: null },
+    dev: {
+      legacyMigration: {
+        fromProfile: 'default',
+        toProfile: 'desktop',
+        eventsBytes: 1234,
+        hasSettings: true,
+        command: 'dsh-skill-eval-migrate --from default --to desktop',
+      },
+    },
+  }
+  const { window, registrations, React } = await mountClient({
+    fetch: () => Promise.resolve(jsonResponse(emptyWithHint)),
+  })
+  const Panel = registrations.find((item) => item.registration.name === 'main').Component
+  const { host, root } = createHost(window)
+  await act(async () => {
+    root.render(React.createElement(Panel))
+  })
+  assert.ok(
+    await waitFor(() => /dsh-skill-eval-migrate --from default --to desktop/.test(host.textContent || ''), 500),
+    'legacy migration command must appear on empty board',
+  )
+  await act(async () => {
+    root.unmount()
+  })
+})
+
+test('CatalogAuditBar never says scan failed · audit complete on failed legacy payloads', async () => {
+  const report = {
+    ...REPORT,
+    catalog: {
+      totalSkills: 1,
+      activeSkills: 0,
+      unusedSkills: 1,
+      estimatedCatalogTokensPerTurn: 10,
+      unusedCatalogTokensPerTurn: 10,
+      scanStatus: 'failed',
+      unused: [],
+    },
+  }
+  const { window, registrations, React } = await mountClient({
+    fetch: () => Promise.resolve(jsonResponse(report)),
+  })
+  const Panel = registrations.find((item) => item.registration.name === 'main').Component
+  const { host, root } = createHost(window)
+  await act(async () => {
+    root.render(React.createElement(Panel))
+  })
+  assert.ok(await waitFor(() => /catalog/i.test(host.textContent || ''), 500))
+  assert.doesNotMatch(host.textContent || '', /scan failed\s*[·•]\s*audit complete/i)
+  await act(async () => {
+    root.unmount()
+  })
+})
+
+test('modelFilter clears when report shrinks to fewer than two models', async () => {
+  const multiModel = {
+    ...REPORT,
+    skills: [
+      {
+        ...REPORT.skills[0],
+        skill: 'a',
+        modelMix: [{ model: 'm1', loads: 2 }],
+        stats: { ...REPORT.skills[0].stats, models: { m1: 2 } },
+      },
+      {
+        ...REPORT.skills[0],
+        skill: 'b',
+        modelMix: [{ model: 'm2', loads: 2 }],
+        stats: { ...REPORT.skills[0].stats, models: { m2: 2 } },
+      },
+    ],
+  }
+  const singleModel = {
+    ...REPORT,
+    skills: [
+      {
+        ...REPORT.skills[0],
+        skill: 'a',
+        modelMix: [{ model: 'm1', loads: 2 }],
+        stats: { ...REPORT.skills[0].stats, models: { m1: 2 } },
+      },
+    ],
+  }
+  let current = multiModel
+  const { window, registrations, React } = await mountClient({
+    fetch: () => Promise.resolve(jsonResponse(current)),
+  })
+  const Panel = registrations.find((item) => item.registration.name === 'main').Component
+  const { host, root } = createHost(window)
+  await act(async () => {
+    root.render(React.createElement(Panel))
+  })
+  assert.ok(await waitFor(() => host.querySelector('select') !== null || /m2/.test(host.textContent || ''), 500))
+  const select = host.querySelector('select')
+  if (select) {
+    await act(async () => {
+      select.value = 'm2'
+      select.dispatchEvent(new window.Event('change', { bubbles: true }))
+    })
+  }
+  current = singleModel
+  const refreshBtn = [...host.querySelectorAll('button')].find((b) => /refresh|刷新/i.test(b.textContent || ''))
+  if (refreshBtn) {
+    await act(async () => {
+      refreshBtn.click()
+      await new Promise((r) => setTimeout(r, 20))
+    })
+  }
+  assert.ok(await waitFor(() => /a/.test(host.textContent || ''), 500))
+  await act(async () => {
+    root.unmount()
   })
 })

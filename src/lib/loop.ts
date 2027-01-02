@@ -113,19 +113,6 @@ export function buildLoopPlan(report: LoopReportView | null | undefined, options
       detail: `The evidence is ${scoreLine(target)}${target.score?.provisional ? ' (provisional)' : ''}. Keep using the skill and re-run the loop once ${reloads} more load(s) are recorded, or prune it if it stays low.`,
     })
   } else {
-    if (chosen.length > 0) {
-      steps.push({
-        kind: 'edit',
-        title: `Apply ${chosen.length === 1 ? 'one attributable edit' : `${chosen.length} edits`} (budget ${budget})`,
-        detail: chosen.map((item) => `[${item.severity}] ${item.title} — ${item.fix}`).join('\n'),
-      })
-    }
-    const review: LoopStep = {
-      kind: 'review',
-      title: 'Screen the edit before applying it',
-      detail: `Call skill_eval_review {skill:"${target.skill}", dimension:"${dimension ?? 'static'}", hypothesis:"<what should improve and how you will measure it>", diff:"<the change>"}. A reject verdict means the edit leaks task-specific knowledge; revise instead of applying.`,
-    }
-    if (chosen.length > 0) steps.push(review)
     if (exploration) {
       steps.push({
         kind: 'explore',
@@ -133,7 +120,18 @@ export function buildLoopPlan(report: LoopReportView | null | undefined, options
         detail: `${exploration.reason}; make this edit about "${exploration.suggestion}" instead.`,
       })
     }
-    if (chosen.length === 0) steps.push(review)
+    if (chosen.length > 0) {
+      steps.push({
+        kind: 'edit',
+        title: `Apply ${chosen.length === 1 ? 'one attributable edit' : `${chosen.length} edits`} (budget ${budget})`,
+        detail: chosen.map((item) => `[${item.severity}] ${item.title} — ${item.fix}`).join('\n'),
+      })
+    }
+    steps.push({
+      kind: 'review',
+      title: 'Screen the edit before applying it',
+      detail: `Call skill_eval_review {skill:"${target.skill}", dimension:"${dimension ?? 'static'}", hypothesis:"<what should improve and how you will measure it>", diff:"<the change>"}. A reject verdict means the edit leaks task-specific knowledge; revise instead of applying.`,
+    })
     steps.push({
       kind: 'measure',
       title:
@@ -202,17 +200,26 @@ const SEVERITY_WEIGHT: Record<string, number> = { critical: 1, warning: 0.5 }
  *         behaviour change), divided so cheaper edits rank higher
  */
 export function impactOf(
-  plan: { score?: LoopSkillEntry['score'] | null; chosen?: Advice[]; dimension?: string | null } | null | undefined,
+  plan:
+    | {
+        score?: LoopSkillEntry['score'] | null
+        chosen?: Advice[]
+        dimension?: string | null
+        exploration?: { suggestion?: string } | null
+      }
+    | null
+    | undefined,
 ) {
   const total = typeof plan?.score?.total === 'number' ? plan.score.total : null
   const chosen = plan?.chosen ?? []
-  if (!plan || total === null || chosen.length === 0) return null
-  const severity = Math.max(...chosen.map((item) => SEVERITY_WEIGHT[item.severity] ?? 0.25))
+  const hasExploration = Boolean(plan?.exploration?.suggestion)
+  if (!plan || total === null || (chosen.length === 0 && !hasExploration)) return null
+  const severity = chosen.length > 0 ? Math.max(...chosen.map((item) => SEVERITY_WEIGHT[item.severity] ?? 0.25)) : 0.5
   const samples = plan.score?.samples ?? 0
   const minSamples = plan.score?.minSamples ?? 3
   const evidence = Math.max(0.35, Math.min(1, samples / Math.max(2, minSamples)))
   const gain = (100 - total) * severity * evidence
-  const dimension = plan.dimension ?? chosen[0]?.dimension ?? 'static'
+  const dimension = plan.dimension ?? chosen[0]?.dimension ?? plan.exploration?.suggestion ?? 'static'
   const cost = DIMENSION_COST[dimension] ?? 2
   // Effort penalises sublinearly: a critical break still outranks a cosmetic
   // one-line fix, but a cheap static edit beats an equally sizeable behaviour
@@ -258,8 +265,14 @@ export function renderLoopBatchMarkdown(plans: ReturnType<typeof buildLoopPlans>
     const top = plan.chosen?.[0]
     const priority = plan.priority ? ` · priority ${plan.priority.score} (${plan.priority.reasons.join('; ')})` : ''
     lines.push(`### \`${escapeMdCell(plan.skill)}\` — ${scoreLine(plan)} · budget ${plan.budget}${priority}`)
-    if (top) lines.push(`- [${top.severity}] ${top.title}`)
-    lines.push(`- fix: ${top ? top.fix : 'none'}`)
+    if (top) {
+      lines.push(`- [${top.severity}] ${top.title}`)
+      lines.push(`- fix: ${top.fix}`)
+    } else if (plan.exploration) {
+      lines.push(`- explore: ${plan.exploration.reason} → target \`${plan.exploration.suggestion}\``)
+    } else {
+      lines.push('- fix: none')
+    }
     const review = plan.steps?.find((step) => step.kind === 'review')
     if (review)
       lines.push(`- screen: \`skill_eval_review {skill:"${escapeMdCell(plan.skill)}", dimension:"${plan.dimension}"}\``)

@@ -41,7 +41,7 @@ function cell(value: unknown): string {
   let text = String(value)
   // Spreadsheet formula injection: neutralise text cells that start with a
   // formula/control prefix. Numeric negatives stay numeric.
-  if (typeof value === 'string' && (/^[\t\r]/.test(text) || /^[ \t\r]*[=+\-@]/.test(text))) text = "'" + text
+  if (typeof value === 'string' && (/^[\t\r\n]/.test(text) || /^[ \t\r\n]*[=+\-@]/.test(text))) text = "'" + text
   return /[",\n\r]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text
 }
 

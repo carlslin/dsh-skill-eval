@@ -235,6 +235,7 @@ function BoardPanel() {
     const root = event.currentTarget
     const focusable = [...root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)].filter(
       (node) =>
+        node.tabIndex >= 0 &&
         !(node as HTMLButtonElement).disabled &&
         !node.hidden &&
         !node.closest('[hidden]') &&
@@ -272,7 +273,7 @@ function BoardPanel() {
   const allModels = [
     ...new Set(skills.flatMap((entry) => Object.keys((entry.stats && entry.stats.models) || {}))),
   ].sort()
-  const hasSelectedModel = Boolean(modelFilter && allModels.includes(modelFilter))
+  const hasSelectedModel = Boolean(modelFilter && allModels.length >= 2 && allModels.includes(modelFilter))
   const activeModelFilter = hasSelectedModel ? modelFilter : ''
   useEffect(() => {
     if (!data || !modelFilter || hasSelectedModel) return
@@ -351,7 +352,15 @@ function BoardPanel() {
           ),
           h(
             'button',
-            { type: 'button', className: 'sev-btn', onClick: load, disabled: state.loading },
+            {
+              type: 'button',
+              className: 'sev-btn',
+              onClick: () => {
+                load()
+                if (timeRange !== 'all') loadTurnReport()
+              },
+              disabled: state.loading,
+            },
             h(RefreshIcon, { size: 13 }),
             t.refresh,
           ),
@@ -487,11 +496,24 @@ function BoardPanel() {
       data && data.totals && data.totals.storeError
         ? h('div', { className: 'sev-error' }, t.storeError + ': ' + data.totals.storeError)
         : null,
+      data && data.dev && data.dev.legacyMigration && skills.length === 0
+        ? h(
+            'div',
+            { className: 'sev-note' },
+            t.legacyMigrationHint +
+              ' ' +
+              (data.dev.legacyMigration.command || 'dsh-skill-eval-migrate --from default') +
+              ' (/skill-eval migrate)',
+          )
+        : null,
       state.view === 'skills' && rankingNote ? h('div', { className: 'sev-note' }, rankingNote) : null,
       state.view === 'skills' &&
         data &&
         data.catalog &&
-        ((data.catalog.totalSkills || 0) > 0 || data.catalog.scanStatus === 'failed')
+        ((data.catalog.totalSkills || 0) > 0 ||
+          data.catalog.scanStatus === 'failed' ||
+          data.catalog.complete === false ||
+          data.catalog.discoveryComplete === false)
         ? h(CatalogAuditBar, {
             catalog: data.catalog,
             t,
@@ -1168,7 +1190,7 @@ function CatalogAuditBar(props: {
   const unused = Array.isArray(catalog.unused) ? catalog.unused : []
   const scanFailed = catalog.scanStatus === 'failed'
   const omittedCount = Number(catalog.omittedCount || 0)
-  const complete = catalog.complete !== false
+  const complete = catalog.complete !== false && !scanFailed
   const discoveryComplete = catalog.discoveryComplete !== false
   const auditComplete = catalog.auditComplete !== false
   const hasState =

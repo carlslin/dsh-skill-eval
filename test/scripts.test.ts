@@ -153,8 +153,8 @@ test('doctor requires every shipped bin and its script', async () => {
       version: '1.0.0',
       license: 'MIT',
       exports: { '.': './index.js', './client': './client.js' },
+      engines: { dsh: '>=0.2.0' },
       dsh: {
-        engines: { dsh: '>=0.2.0' },
         bundle: { patch: './cordis.patch.yml' },
         client: { platform: 'web' },
       },
@@ -186,13 +186,16 @@ test('doctor requires every shipped bin and its script', async () => {
       assert.match(String(error.stdout), /\[FAIL\] bin-complete/)
       assert.match(String(error.stdout), /dsh-skill-eval-export/)
       assert.match(String(error.stdout), /dsh-skill-eval-trigger/)
+      assert.match(String(error.stdout), /dsh-skill-eval-migrate/)
       return true
     })
     manifest.bin['dsh-skill-eval-export'] = 'scripts/export.mjs'
     manifest.bin['dsh-skill-eval-trigger'] = 'scripts/trigger.mjs'
+    manifest.bin['dsh-skill-eval-migrate'] = 'scripts/migrate.mjs'
     await writeFile(path.join(dir, 'package.json'), JSON.stringify(manifest))
     await writeFile(path.join(dir, 'scripts', 'export.mjs'), '')
     await writeFile(path.join(dir, 'scripts', 'trigger.mjs'), '')
+    await writeFile(path.join(dir, 'scripts', 'migrate.mjs'), '')
     const ok = await runDoctor()
     assert.match(ok.stdout, /\[PASS\] bin-complete/)
   } finally {

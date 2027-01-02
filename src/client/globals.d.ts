@@ -26,6 +26,13 @@ type ReportData = DeepPartial<import('../lib/report.ts').Report> & {
     inspectProvider?: boolean
     settingsFile?: string | null
     warnings?: number
+    legacyMigration?: {
+      fromProfile?: string
+      toProfile?: string
+      eventsBytes?: number
+      hasSettings?: boolean
+      command?: string
+    } | null
   }
   pages?: { board?: string; config?: string }
 }
@@ -55,6 +62,7 @@ interface AppState {
   fetchedAt: number
   turnData?: ReportData | null
   turnFetchedAt?: number
+  turnAttemptedAt?: number
   stepFilter?: string
   stepOnlyIssues?: boolean
   stepSessionFilter?: string

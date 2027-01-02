@@ -699,3 +699,33 @@ test('verify-live rejects corrupt or stale snapshots, including an empty report'
     }
   }
 })
+
+test('parseCliArgs rejects unknown flags instead of consuming the next argument', () => {
+  assert.throws(() => parseCliArgs(['--unknown-flag', '/tmp/d']), /unknown flag/i)
+})
+
+test('export and trigger reject empty string flag values', async () => {
+  const exp = await runNode('src/scripts/export.mts', ['--data-dir', ''])
+  assert.notEqual(exp.code, 0)
+  assert.match(exp.stderr, /--data-dir requires a value/i)
+
+  const trig = await runNode('src/scripts/trigger.mts', ['--cases', 'cases.json', '--threshold', ''])
+  assert.notEqual(trig.code, 0)
+  assert.match(trig.stderr, /--threshold requires a value/i)
+})
+
+test('trigger rejects a non-existent --data-dir with non-zero exit', async () => {
+  const home = await mkdtemp(path.join(tmpdir(), 'sev-trig-missing-'))
+  try {
+    const trig = await runNode('src/scripts/trigger.mts', [
+      '--cases',
+      'cases.json',
+      '--data-dir',
+      path.join(home, 'does-not-exist'),
+    ])
+    assert.notEqual(trig.code, 0)
+    assert.match(trig.stderr + trig.stdout, /does not exist|not found|ENOENT|missing/i)
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})

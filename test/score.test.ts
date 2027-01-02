@@ -610,3 +610,20 @@ test('bootstrapCI honours configured resample counts from 1 to 19', () => {
   }
   assert.equal(bootstrapCI([1, 2, 3, 4], mean, { resamples: 0, seed: 1 }), null)
 })
+
+test('bootstrapCI returns null when multi-draw budget collapses to too few surviving draws', () => {
+  let calls = 0
+  const mostlyNull = () => {
+    calls += 1
+    return calls === 1 ? 50 : null
+  }
+  assert.equal(bootstrapCI([1, 2, 3, 4], mostlyNull, { resamples: 5, seed: 1 }), null)
+  calls = 0
+  assert.equal(bootstrapCI([1, 2, 3, 4], mostlyNull, { resamples: 20, seed: 1 }), null)
+})
+
+test('isCorrection ignores fenced code blocks and "nothing\'s wrong"', () => {
+  assert.equal(isCorrection("looks great, nothing's wrong here"), false)
+  assert.equal(isCorrection('check this snippet:\n```\nthat is wrong\nno, try again\n```\n'), false)
+  assert.equal(isCorrection('no, that is wrong, please fix it'), true)
+})

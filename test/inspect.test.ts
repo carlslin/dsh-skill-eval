@@ -134,3 +134,21 @@ test('an unknown method is rejected with a clear error', async () => {
   const provider = createInspectProvider(analyzer())
   await assert.rejects(() => provider.query('nope', {}), /unknown method/)
 })
+
+test('inspect query forwards context.agent as scope to analyzer', async () => {
+  const scopes: unknown[] = []
+  const provider = createInspectProvider({
+    async build(options = {}) {
+      scopes.push(options.scope)
+      return REPORT
+    },
+    async buildOne(name: string, options = {}) {
+      scopes.push(options.scope)
+      return name === 'pdf-tools' ? ENTRY : null
+    },
+  })
+  const agent = { id: 'scoped-agent' }
+  await provider.query('summary', {}, { agent })
+  await provider.query('skill', { skill: 'pdf-tools' }, { agent })
+  assert.deepEqual(scopes, [agent, agent])
+})

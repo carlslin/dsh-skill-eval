@@ -176,12 +176,6 @@ export function effectiveWeightError(
     (total, dimension) => total + (Number(weights[dimension]) || 0),
     0,
   )
-  // normalizeSettings already reports weights.total when all four explicit
-  // weights are present and zero; avoid returning a second identical error.
-  const explicit = ['static', 'reliability', 'effectiveness', 'efficiency'].filter((dimension) =>
-    Object.prototype.hasOwnProperty.call(values ?? {}, `weights.${dimension}`),
-  )
-  if (sum <= 0 && explicit.length === 4) return null
   return sum > 0 ? null : { key: 'weights.total', message: 'weights sum must be positive' }
 }
 

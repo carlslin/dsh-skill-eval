@@ -18,6 +18,7 @@ import {
   UNIT_ZH,
   unitLabel,
 } from '../src/lib/settings.ts'
+import { effectiveWeightError } from '../src/lib/http.ts'
 
 test('submitted values are validated against the field bounds', () => {
   const { values, errors } = normalizeSettings({
@@ -397,6 +398,44 @@ test('applySettings keeps percent weights consistent on percent defaults', () =>
   const target = { weights: { static: 30, reliability: 25, effectiveness: 30, efficiency: 15 } }
   applySettings(target, { 'weights.static': 40 })
   assert.deepEqual(target.weights, { static: 40, reliability: 25, effectiveness: 30, efficiency: 15 })
+})
+
+test('baseThreshold ignores non-numeric values instead of coercing them to zero', () => {
+  for (const invalid of [null, '', '   ', false, []]) {
+    const base = { thresholds: { excellent: invalid, good: 80, pass: 70 } }
+    // Default excellent is 90; pass=85 must be invalid against good=80, and pass=75 must stay valid
+    // against excellent=90 (not coerced to 0).
+    const ok = normalizeSettings({ 'thresholds.pass': 75 }, base)
+    assert.deepEqual(ok.errors, [], `base=${JSON.stringify(invalid)} should fall back to default 90`)
+    assert.equal(ok.values['thresholds.pass'], 75)
+
+    const bad = normalizeSettings({ 'thresholds.pass': 85 }, base)
+    assert.deepEqual(
+      bad.errors.map((error) => error.key),
+      ['thresholds.order'],
+      `base=${JSON.stringify(invalid)} should reject pass=85 > good=80`,
+    )
+  }
+})
+
+test('effectiveWeightError rejects all-zero explicit weights and partial-zero merges, allows decimals', () => {
+  const allZero = effectiveWeightError(
+    { 'weights.static': 0, 'weights.reliability': 0, 'weights.effectiveness': 0, 'weights.efficiency': 0 },
+    { static: 30, reliability: 25, effectiveness: 30, efficiency: 15 },
+  )
+  assert.equal(allZero?.key, 'weights.total')
+
+  const partialZero = effectiveWeightError(
+    { 'weights.static': 0 },
+    { static: 30, reliability: 0, effectiveness: 0, efficiency: 0 },
+  )
+  assert.equal(partialZero?.key, 'weights.total')
+
+  const decimals = effectiveWeightError(
+    { 'weights.static': 0.4, 'weights.reliability': 0.2, 'weights.effectiveness': 0.25, 'weights.efficiency': 0.15 },
+    { static: 30, reliability: 25, effectiveness: 30, efficiency: 15 },
+  )
+  assert.equal(decimals, null)
 })
 
 test('normalizeSettings rejects non-integer values for integer count fields', () => {

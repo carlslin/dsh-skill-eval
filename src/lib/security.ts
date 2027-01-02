@@ -30,7 +30,7 @@ export interface SecurityReport {
   info: number
 }
 
-export const SECURITY_RULESET = '2026-12-03.2'
+export const SECURITY_RULESET = '2027-01-02.1'
 
 interface SecurityRule {
   id: string
@@ -48,8 +48,8 @@ interface SecurityRule {
 
 const MAX_SCAN_CHARS = 1_000_000
 
-// Shell targets reachable through a pipe: bare names, absolute paths, and env/sudo wrappers.
-const PIPE_SHELL = String.raw`\|\s*(?:sudo\s+(?:-[A-Za-z]+\s+)*)?(?:(?:\/(?:usr\/)?bin\/env\s+|\benv\s+))?(?:(?:\/(?:usr\/)?bin\/)?(?:bash|zsh|dash|sh))\b`
+// Shell targets reachable through a pipe: bare names, absolute paths, env/sudo wrappers, and intermediate pipes.
+const PIPE_SHELL = String.raw`\|(?:\s*[^|\n;]+\|)*\s*(?:sudo\s+(?:-[A-Za-z]+(?:\s+[^\s-|;&]+)?\s+|--\s+)*)?(?:(?:\/(?:usr\/(?:local\/)?)?bin\/env|\benv)\s+(?:-[A-Za-z]+\s+|[A-Za-z_][A-Za-z0-9_]*=[^\s]+\s+)*)?(?:(?:\/(?:usr\/(?:local\/)?)?bin\/)?(?:bash|zsh|dash|sh))\b`
 
 const RULES: SecurityRule[] = [
   {
@@ -215,7 +215,7 @@ const RULES: SecurityRule[] = [
     id: 'allowed-tools-wildcard',
     severity: 'critical',
     category: 'permissions',
-    pattern: /allowed-tools\s*:[^\n]*(?:\r?\n[ \t]*-[^\n]*)*/gi,
+    pattern: /allowed-tools\s*:[^\n]*(?:\r?\n(?:[ \t]*-[^\n]*|[ \t]*#[^\n]*|[ \t]*(?=\r?\n|$)))*/gi,
     title: 'Wildcard allowed-tools',
     titleZh: 'allowed-tools 使用通配符',
     fix: 'List the exact tools the skill needs.',
@@ -293,18 +293,6 @@ interface FenceOpen {
   listIndent: number
 }
 
-function stripBlockquotes(line: string): { depth: number; rest: string } {
-  let depth = 0
-  let rest = line
-  for (;;) {
-    const match = /^ {0,3}> ?/.exec(rest)
-    if (!match) break
-    depth += 1
-    rest = rest.slice(match[0].length)
-  }
-  return { depth, rest }
-}
-
 function stripQuoteMarkers(line: string, count: number): { depth: number; rest: string } {
   let depth = 0
   let rest = line
@@ -317,39 +305,55 @@ function stripQuoteMarkers(line: string, count: number): { depth: number; rest: 
   return { depth, rest }
 }
 
-// Recognise a fence after blockquote/list container prefixes (plus indentation).
+function visualIndent(str: string): number {
+  let col = 0
+  for (let i = 0; i < str.length; i += 1) {
+    if (str[i] === '\t') col += 4 - (col % 4)
+    else col += 1
+  }
+  return col
+}
+
+// Recognise a fence after alternating blockquote/list container prefixes (plus indentation).
 function parseFenceOpen(line: string): FenceOpen | null {
-  const quoted = stripBlockquotes(line)
-  let rest = quoted.rest
-  let indent = 0
+  let rest = line
+  let quoteDepth = 0
+  let containerIndent = 0
   let inList = false
   for (;;) {
     const spaces = /^[ \t]*/.exec(rest)?.[0] ?? ''
     const afterSpaces = rest.slice(spaces.length)
+    const quote = /^>[ \t]?/.exec(afterSpaces)
+    if (quote) {
+      quoteDepth += 1
+      containerIndent = 0
+      inList = false
+      rest = afterSpaces.slice(quote[0].length)
+      continue
+    }
     const marker = /^(?:[-+*]|\d{1,9}[.)])[ \t]+/.exec(afterSpaces)
     if (marker) {
-      indent += spaces.length + marker[0].length
+      containerIndent += visualIndent(spaces + marker[0])
       rest = afterSpaces.slice(marker[0].length)
       inList = true
       continue
     }
-    indent += spaces.length
+    const extraIndent = visualIndent(spaces)
     rest = afterSpaces
-    break
-  }
-  const match = /^(`{3,}|~{3,})(.*)$/.exec(rest)
-  if (!match) return null
-  const marker = match[1]
-  const info = match[2]
-  // CommonMark forbids backticks in the info string of a backtick fence.
-  if (marker[0] === '`' && info.includes('`')) return null
-  return {
-    char: marker[0] as '`' | '~',
-    len: marker.length,
-    info,
-    quoteDepth: quoted.depth,
-    contentIndent: indent,
-    listIndent: inList || indent > 3 ? indent : 0,
+    const match = /^(`{3,}|~{3,})(.*)$/.exec(rest)
+    if (!match) return null
+    const fenceMarker = match[1]
+    const info = match[2]
+    // CommonMark forbids backticks in the info string of a backtick fence.
+    if (fenceMarker[0] === '`' && info.includes('`')) return null
+    return {
+      char: fenceMarker[0] as '`' | '~',
+      len: fenceMarker.length,
+      info,
+      quoteDepth,
+      contentIndent: containerIndent + extraIndent,
+      listIndent: inList ? containerIndent : extraIndent > 3 ? extraIndent : 0,
+    }
   }
 }
 
@@ -357,11 +361,11 @@ function fenceClosing(line: string, open: FenceOpen): 'close' | 'dedent' | null 
   const quoted = stripQuoteMarkers(line, open.quoteDepth)
   if (quoted.depth < open.quoteDepth) return 'dedent'
   const spaces = /^[ \t]*/.exec(quoted.rest)?.[0] ?? ''
-  const contentIndent = spaces.length
+  const contentIndent = visualIndent(spaces)
   const rest = quoted.rest.slice(spaces.length)
   if (open.listIndent > 0 && rest.trim().length > 0 && contentIndent < open.listIndent) return 'dedent'
   const match = /^(`{3,}|~{3,})\s*$/.exec(rest)
-  if (match && match[1][0] === open.char && match[1].length >= open.len && contentIndent <= open.contentIndent + 3) {
+  if (match && match[1][0] === open.char && match[1].length >= open.len && contentIndent <= open.listIndent + 3) {
     return 'close'
   }
   return null
@@ -422,17 +426,25 @@ const DANGEROUS_RM_TARGETS = new Set([
 function isDangerousRm(matchText: string): boolean {
   const tokens = matchText.trim().split(/\s+/)
   let recursive = false
+  let endOfOptions = false
+  const targets: string[] = []
   for (let i = 1; i < tokens.length; i += 1) {
-    const raw = tokens[i]
-    if (raw.startsWith('-')) {
+    const raw = tokens[i].replace(/[`();]+$/g, '')
+    if (!raw) continue
+    if (!endOfOptions && raw === '--') {
+      endOfOptions = true
+      continue
+    }
+    if (!endOfOptions && raw.startsWith('-')) {
       if (/^-(?:[^-]*[rR][^-]*)$/.test(raw) || /^--recursive$/i.test(raw)) recursive = true
       continue
     }
-    if (!recursive) return false
-    const target = raw.replace(/["']/g, '')
-    return DANGEROUS_RM_TARGETS.has(target)
+    let target = raw.replace(/^["']|["']$/g, '').replace(/["']/g, '')
+    if (target.startsWith('//')) target = target.replace(/^\/+/, '/')
+    if (target === '/.') target = '/'
+    targets.push(target)
   }
-  return false
+  return recursive && targets.some((target) => DANGEROUS_RM_TARGETS.has(target))
 }
 
 function hasWildcardAllowedTools(matchText: string): boolean {
@@ -441,12 +453,15 @@ function hasWildcardAllowedTools(matchText: string): boolean {
   const headerValue = colon >= 0 ? lines[0].slice(colon + 1).replace(/\s+#.*$/, '') : ''
   const headerItems = headerValue
     .replace(/["'[\]]/g, '')
-    .split(',')
+    .split(/[\s,]+/)
     .map((item) => item.trim())
+    .filter(Boolean)
   if (headerItems.includes('*')) return true
   for (const line of lines.slice(1)) {
-    const item = line
-      .replace(/^[ \t]*-[ \t]*/, '')
+    const trimmed = line.trim()
+    if (!trimmed || trimmed.startsWith('#')) continue
+    const item = trimmed
+      .replace(/^-[ \t]*/, '')
       .replace(/\s+#.*$/, '')
       .trim()
       .replace(/^["']|["']$/g, '')
@@ -456,7 +471,7 @@ function hasWildcardAllowedTools(matchText: string): boolean {
 }
 
 const NEGATION_BEFORE =
-  /(?:\b(?:never|not|avoid|without|cannot|can't|don't|doesn't|shouldn't|mustn't|won't)\b(?:\s+ever)?(?:\s+(?:use|run|pass|enable|execute|invoke|call|try\s+to))?|\b(?:do|does|did|should|must|can|will|would)\s+not\b(?:\s+ever)?(?:\s+(?:use|run|pass|enable|execute|invoke|call|try\s+to))?)\s*$/i
+  /(?:\b(?:never|avoid|without|cannot|can't|don't|doesn't|shouldn't|mustn't|won't)\b(?:\s+ever)?(?:\s+(?:use|run|pass|enable|execute|invoke|call|try\s+to))?|\b(?:do|does|did|should|must|can|will|would)\s+not\b(?:\s+ever)?(?:\s+(?:use|run|pass|enable|execute|invoke|call|try\s+to))?)\s*$/i
 
 // Redact secret *values* only. Path rules (credential-path, ssh-read) share the
 // 'secrets' category but redacting them would erase the evidence of what was read.
@@ -545,16 +560,17 @@ function hiddenCommentFindings(
   for (;;) {
     const start = source.indexOf('<!--', index)
     if (start === -1) break
+    const startLine = lineAt(starts, start)
+    if (inCodeBlock(codeRanges, startLine)) {
+      flush()
+      index = start + 4
+      continue
+    }
     const end = source.indexOf('-->', start + 4)
     if (end === -1) break
     index = end + 3
-    const startLine = lineAt(starts, start)
     const endLine = lineAt(starts, end)
     const payload = source.slice(start + 4, end)
-    if (inCodeBlock(codeRanges, startLine)) {
-      flush()
-      continue
-    }
     if (group && /^\s*$/.test(source.slice(group.endOffset, start))) {
       group.endLine = endLine
       group.endOffset = end + 3
@@ -626,8 +642,9 @@ function scanLines(
       }
       const lineText = lines[findingLine - 1] ?? ''
       if (rule.allow?.test(lineText)) continue
+      const allowNegation = !rule.codeOnly && rule.category !== 'secrets' && rule.id !== 'zero-width'
       const prefix = scanSource.slice(starts[line - 1] ?? 0, match.index).replace(/[*_`]+/g, '')
-      if (NEGATION_BEFORE.test(prefix)) continue
+      if (allowNegation && NEGATION_BEFORE.test(prefix)) continue
       if (rule.verify && !rule.verify(match[0], lineText)) continue
       const key = rule.id + ':' + findingLine
       if (seen.has(key)) continue
@@ -646,6 +663,19 @@ function scanLines(
       if (findings.length >= maxFindings) break
     }
     if (findings.length >= maxFindings) break
+  }
+  if (source.length > MAX_SCAN_CHARS && findings.length < maxFindings) {
+    findings.push({
+      id: 'scan-truncated',
+      severity: 'warning',
+      category: 'prompt-injection',
+      line: lines.length,
+      evidence: `input truncated from ${source.length} to ${MAX_SCAN_CHARS} chars`,
+      title: 'Security scan truncated oversized input',
+      titleZh: '安全扫描已截断超长内容',
+      fix: 'Split the skill body into smaller reference files so the entire skill can be scanned.',
+      fixZh: '把超长技能正文拆分到 references/ 文件中，以便完整扫描。',
+    })
   }
   findings.sort((a, b) => a.line - b.line || severityRank(a.severity) - severityRank(b.severity))
   return reportOf(findings)

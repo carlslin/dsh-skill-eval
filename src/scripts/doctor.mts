@@ -37,7 +37,7 @@ add(
   JSON.stringify(manifest.exports?.['.'] ?? null),
 )
 add('exports-client', Boolean(manifest.exports?.['./client']), JSON.stringify(manifest.exports?.['./client'] ?? null))
-add('engines-dsh', typeof manifest.dsh?.engines?.dsh === 'string', manifest.dsh?.engines?.dsh ?? 'missing')
+add('engines-dsh', typeof manifest.engines?.dsh === 'string', manifest.engines?.dsh ?? 'missing')
 add(
   'bundle-patch',
   Boolean(manifest.dsh?.bundle?.patch) && (await exists(manifest.dsh.bundle.patch)),
@@ -198,6 +198,7 @@ const requiredBins = [
   'dsh-skill-eval-accept',
   'dsh-skill-eval-export',
   'dsh-skill-eval-trigger',
+  'dsh-skill-eval-migrate',
 ]
 const missingBins = requiredBins.filter((name) => !(name in bins))
 const scriptChecks = await Promise.all(
@@ -238,6 +239,8 @@ if (process.argv.includes('--release')) {
         'package/scripts/verify-live.mjs',
         'package/scripts/export.mjs',
         'package/scripts/trigger.mjs',
+        'package/scripts/migrate.mjs',
+        'package/scripts/lib.mjs',
       ]
       const missing = required.filter((entry) => !entries.includes(entry))
       const hasLib = entries.some((entry) => entry.startsWith('package/lib/') && entry.endsWith('.js'))

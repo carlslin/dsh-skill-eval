@@ -132,7 +132,7 @@ export function turnLoads(records: readonly StoredRecord[]) {
 }
 
 /** One row per MCP server, merged across every skill window. */
-export function mcpServers(entries: ReadonlyArray<{ stats: { mcp?: Stats['mcp'] } }>) {
+export function mcpServers(entries: ReadonlyArray<{ stats: { mcp?: Stats['mcp'] } }>, thresholds?: Thresholds) {
   const merged = new Map<
     string,
     {
@@ -217,7 +217,7 @@ export function mcpServers(entries: ReadonlyArray<{ stats: { mcp?: Stats['mcp'] 
       p95Ms: percentile(95),
       samples: samples.length,
       health: Math.round(health * 10) / 10,
-      grade: gradeOf(health),
+      grade: gradeOf(health, thresholds),
       tools,
     }
   })
@@ -248,13 +248,15 @@ export function runsOf(
   // if the window record itself is re-persisted after the reset marker (late
   // feedback or turn-end updates append a newer record for the same windowId).
   const excludedWindowIds = new Set<string>()
+  const excludedWindowIdsOnly = new Set<string>()
   for (let index = 0; index < records.length; index += 1) {
     const record = records[index]
     if (!record || record.t !== 'skill' || typeof record.skill !== 'string') continue
     const resetAt = resetIndex.get(record.skill)
     if (resetAt === undefined || index >= resetAt) continue
     if (typeof record.windowId === 'string' && record.windowId.length > 0) {
-      excludedWindowIds.add(record.windowId)
+      excludedWindowIds.add(`${record.skill}\u0000${record.windowId}`)
+      excludedWindowIdsOnly.add(record.windowId)
     }
   }
   const touch = (sessionId: unknown) => {
@@ -281,6 +283,7 @@ export function runsOf(
     }
     return run
   }
+  const seenInvocations = new Set<string>()
   for (let index = 0; index < records.length; index += 1) {
     const record = records[index]
     if (!record || typeof record !== 'object') continue
@@ -290,6 +293,11 @@ export function runsOf(
         const resetAt = resetIndex.get(record.skill)
         if (resetAt !== undefined && index < resetAt) continue
       }
+      if (record.via === 'invocation') {
+        const key = `${record.sessionId}|${record.callId ?? ''}|${record.skill ?? ''}`
+        if (seenInvocations.has(key)) continue
+        seenInvocations.add(key)
+      }
       const run = touch(record.sessionId)
       if (!run) continue
       run.loads += 1
@@ -297,7 +305,13 @@ export function runsOf(
       run.firstAt = run.firstAt === null ? record.at : Math.min(run.firstAt, record.at)
       run.lastAt = run.lastAt === null ? record.at : Math.max(run.lastAt, record.at)
     } else if (record.t === 'window') {
-      if (typeof record.windowId === 'string' && excludedWindowIds.has(record.windowId)) continue
+      if (typeof record.windowId === 'string') {
+        const excluded =
+          typeof record.skill === 'string'
+            ? excludedWindowIds.has(`${record.skill}\u0000${record.windowId}`)
+            : excludedWindowIdsOnly.has(record.windowId)
+        if (excluded) continue
+      }
       if (typeof record.skill === 'string') {
         const resetAt = resetIndex.get(record.skill)
         if (resetAt !== undefined && index < resetAt) continue

@@ -520,3 +520,41 @@ test('route generation checks compare generation fields beyond key sets', async 
   const direct = checkVersionedPayload(current, older)
   assert.equal(byId(direct, 'canonical-route').ok, false)
 })
+
+test('versioned-route HTTP 401 does not emit the stale-host restart hint', async () => {
+  const report = await runAcceptance({
+    baseUrl: 'http://x',
+    fetchReport: async () => MODERN,
+    fetchVersioned: async () => {
+      throw new Error('http://x/skill-eval/data/1.30.0 → HTTP 401')
+    },
+  })
+  assert.equal(report.ok, false)
+  assert.doesNotMatch(report.summary, /quit and reopen DeepSeek Harness/i)
+})
+
+test('score-ci still fails when a non-provisional skill lacks a CI on a real validity payload', () => {
+  const broken = {
+    ...MODERN,
+    scoring: { ...MODERN.scoring, resamples: 200 },
+    validity: {
+      cannotSay: ['1 skill(s) have no interval yet (insufficient bootstrap resamples)'],
+    },
+    skills: [
+      {
+        ...MODERN.skills[0],
+        stats: { loads: 5 },
+        score: { ...MODERN.skills[0].score, provisional: false, ci: null },
+      },
+    ],
+  }
+  const results = checkReportPayload(broken)
+  assert.equal(byId(results, 'score-ci').ok, false)
+})
+
+test('compareReportGeneration ignores skill count differences when entry shapes match', () => {
+  const one = { ...MODERN, skills: [MODERN.skills[0]] }
+  const two = { ...MODERN, skills: [MODERN.skills[0], { ...MODERN.skills[0], skill: 'second' }] }
+  const check = checkVersionedPayload(one, two)
+  assert.equal(byId(check, 'canonical-route').ok, true)
+})

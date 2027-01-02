@@ -1,11 +1,11 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import { formatTimestamp } from './html.ts'
+import { escapeMdCell, formatTimestamp } from './html.ts'
 import { renderSummaryMarkdown } from './render.ts'
 import { ensurePrivateDir, writePrivateAtomic } from './store.ts'
 import type { Analyzer, Report } from './report.ts'
 
-type TurnKey = { sessionId?: unknown; turn?: unknown } | null | undefined
+type TurnKey = { sessionId?: unknown; turn?: unknown; scope?: unknown } | null | undefined
 type TurnEntry = Report['turnLoads'][number]
 
 /**
@@ -60,7 +60,9 @@ export async function listTurnReports(dir: string): Promise<TurnReportRow[]> {
           ? recordedTurn.sessionId
           : null
       const recordedTurnNumber =
-        recordedTurn && Number.isFinite(Number(recordedTurn.turn)) ? Number(recordedTurn.turn) : null
+        recordedTurn && typeof recordedTurn.turn === 'number' && Number.isFinite(recordedTurn.turn)
+          ? recordedTurn.turn
+          : null
       rows.push({
         file: name,
         slug,
@@ -96,9 +98,11 @@ export function renderTurnReportsMarkdown(
   lines.push('|---|---|---|---|---|---|')
   for (const row of rows.slice(0, limit)) {
     const when = formatTimestamp(row.at)
-    lines.push(
-      `| ${when} | \`${String(row.sessionId ?? '?').slice(-8)}\` | ${row.turn ?? '—'} | ${(row.skills ?? []).join(', ') || '—'} | ${row.bytes}b | \`${row.file}\` |`,
-    )
+    const session = escapeMdCell(String(row.sessionId ?? '?').slice(-8))
+    const skills = escapeMdCell((row.skills ?? []).join(', ') || '—')
+    const bytes = typeof row.bytes === 'number' && Number.isFinite(row.bytes) ? `${row.bytes}b` : '?'
+    const file = escapeMdCell(String(row.file ?? ''))
+    lines.push(`| ${when} | \`${session}\` | ${row.turn ?? '—'} | ${skills} | ${bytes} | \`${file}\` |`)
   }
   return lines.join('\n')
 }
@@ -219,7 +223,8 @@ export function createSnapshots({
     const writeLatest = latestEnabled()
     const writeTurns = turnsEnabled()
     if (!writeLatest && !writeTurns) return null
-    const report = await analyzer.build()
+    const scope = [...contexts].reverse().find((context) => context && context.scope !== undefined)?.scope
+    const report = await analyzer.build(scope === undefined ? undefined : { scope })
     let markdown: string | null = null
     if (writeLatest) {
       await ensurePrivateDir(dir)
@@ -323,10 +328,10 @@ export function createSnapshots({
         clearTimeout(timer)
         timer = null
       }
+      disposed = true
       if (running) await running
       const contexts = pendingTurns
       pendingTurns = []
-      disposed = true
       try {
         await write(contexts)
       } catch (error) {

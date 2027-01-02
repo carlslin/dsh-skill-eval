@@ -223,6 +223,7 @@ const TEXTS = {
     staleTitle: '当前 host 运行的是旧一代插件',
     staleHint:
       '数据里没有 scoring / ranking 字段，说明这个进程还在用升级前的模块。请重启 DeepSeek Harness（退出再打开），然后刷新本页。',
+    legacyMigrationHint: '检测到旧版 default 目录里还有历史遥测数据；当前 profile 为空。不会自动搬家，如需合并请运行：',
     version: '插件版本',
     devLabels: {
       weights: '评分权重',
@@ -468,6 +469,8 @@ const TEXTS = {
     staleTitle: 'The running host serves an older plugin generation',
     staleHint:
       'The payload has no scoring/ranking fields, so this process still runs the pre-upgrade module. Quit and reopen DeepSeek Harness, then reload this page.',
+    legacyMigrationHint:
+      'Legacy telemetry was found in the default profile while this profile is empty. Nothing is moved automatically; run to copy/merge:',
     version: 'plugin version',
     devLabels: {
       weights: 'weights',

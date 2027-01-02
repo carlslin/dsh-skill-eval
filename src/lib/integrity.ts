@@ -5,15 +5,16 @@
  * they are cheap to check at load time (we already know the base directory).
  */
 
-// Do not start inside a URL path or a longer word (e.g. https://host/scripts/x.sh).
-const REFERENCE_PATTERN = /(?<![A-Za-z0-9._/-])(?:references|scripts|assets)\/[A-Za-z0-9._\-/]+/g
+// Do not start inside a URL path or a longer word (e.g. https://host/scripts/x.sh),
+// while still accepting explicit relative `./references/...` and `./scripts/...` paths.
+const REFERENCE_PATTERN = /(?<![A-Za-z0-9._/-])(?:\.\/)?(?:references|scripts|assets)\/[A-Za-z0-9._\-/]+/g
 
 /** All repo-relative paths the body points at, deduplicated and bounded. */
 export function referencedPaths(content: unknown, limit = 40): string[] {
   if (typeof content !== 'string' || content.length === 0) return []
   const found = new Set<string>()
   for (const match of content.matchAll(REFERENCE_PATTERN)) {
-    const path = match[0].replace(/[.,;:)）】"'`]+$/, '')
+    const path = match[0].replace(/^\.\//, '').replace(/[.,;:)）】"'`]+$/, '')
     if (path.includes('..')) continue
     found.add(path)
     if (found.size >= limit) break

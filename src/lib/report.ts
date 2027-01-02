@@ -266,11 +266,13 @@ export function annealedBudget(
  * next change should exercise a dimension the run has not touched.
  */
 export function explorationDirective(
-  edits: readonly ({ dimension?: unknown } | null)[] | null | undefined,
+  edits: readonly ({ dimension?: unknown; verdict?: unknown } | null)[] | null | undefined,
   { window = 2 }: { window?: number } = {},
 ): { stuck: string; suggestion: string; reason: string } | null {
-  const recent = (edits ?? []).filter((entry): entry is { dimension: string } =>
-    Boolean(entry && typeof entry.dimension === 'string'),
+  const recent = (edits ?? []).filter((entry): entry is { dimension: string; verdict?: unknown } =>
+    Boolean(
+      entry && typeof entry.dimension === 'string' && entry.verdict !== 'reject' && entry.verdict !== 'unreviewed',
+    ),
   )
   if (recent.length < Math.max(2, window)) return null
   const tail = recent.slice(-Math.max(2, window))
@@ -398,8 +400,16 @@ function legacyStaticFingerprint(record: StoredRecord, profile: StaticQuality): 
     )
   }
   // Older stores stripped the body; fingerprint every stable field they kept.
-  const { capturedAt: _capturedAt, origin: _origin, ...stable } = profile
-  return hashHex(JSON.stringify(stable))
+  // Exclude ephemeral scan timestamps so unchanged legacy records deduplicate.
+  const { capturedAt: _capturedAt, origin: _origin, security, ...stable } = profile
+  const stableSecurity =
+    security && typeof security === 'object'
+      ? (() => {
+          const { scannedAt: _scannedAt, ...rest } = security
+          return rest
+        })()
+      : security
+  return hashHex(JSON.stringify({ ...stable, security: stableSecurity }))
 }
 
 function normalizeStaticRecord(record: StoredRecord): StaticQuality | null {
@@ -594,9 +604,10 @@ export function skillVersionsOf({
           continue
         }
       } else {
+        const boundAt = Math.max(sample.at, boundStatic.at ?? sample.at)
         let matchIdx = -1
         for (let i = 0; i < boundaries.length; i += 1) {
-          if (boundaries[i].at > sample.at) break
+          if (boundaries[i].at > boundAt) break
           if (boundaries[i].hash === boundStatic.hash) matchIdx = i
         }
         if (matchIdx >= 0) {
@@ -723,11 +734,18 @@ export interface StaticQuality {
   origin?: string
 }
 
-/** Read the live dsh-tool-skill catalog description cap from the Cordis loader. */
-export function catalogDescriptionMaxLengthOf(ctx: Host): number {
+export interface ToolSkillConfig {
+  catalogDescriptionMaxLength: number
+  excludedSkills: string[]
+}
+
+/** Read live dsh-tool-skill config (description cap + excludedSkills) from the Cordis loader. */
+export function toolSkillConfigOf(ctx: Host): ToolSkillConfig {
+  let catalogDescriptionMaxLength = DEFAULT_CATALOG_DESCRIPTION_MAX_LENGTH
+  const excludedSkills: string[] = []
   try {
     const loader = typeof ctx?.get === 'function' ? ctx.get('loader') : ctx?.loader
-    if (!loader) return DEFAULT_CATALOG_DESCRIPTION_MAX_LENGTH
+    if (!loader) return { catalogDescriptionMaxLength, excludedSkills }
     let rawEntries: Host =
       typeof loader.entries === 'function'
         ? loader.entries()
@@ -736,11 +754,13 @@ export function catalogDescriptionMaxLengthOf(ctx: Host): number {
           : loader.store && typeof loader.store === 'object'
             ? Object.values(loader.store)
             : null
-    if (rawEntries && typeof rawEntries === 'object' && typeof rawEntries[Symbol.iterator] !== 'function') {
+    if (rawEntries instanceof Map) {
+      rawEntries = [...rawEntries.values()]
+    } else if (rawEntries && typeof rawEntries === 'object' && typeof rawEntries[Symbol.iterator] !== 'function') {
       rawEntries = Object.values(rawEntries)
     }
     if (!rawEntries || typeof rawEntries[Symbol.iterator] !== 'function') {
-      return DEFAULT_CATALOG_DESCRIPTION_MAX_LENGTH
+      return { catalogDescriptionMaxLength, excludedSkills }
     }
     for (const entry of rawEntries) {
       if (!entry || typeof entry !== 'object') continue
@@ -759,12 +779,89 @@ export function catalogDescriptionMaxLengthOf(ctx: Host): number {
       const config = options.config && typeof options.config === 'object' ? options.config : null
       const rawValue = config?.catalogDescriptionMaxLength
       const value = Number(rawValue)
-      if (rawValue !== undefined && rawValue !== null && Number.isInteger(value) && value >= 3) return value
+      if (rawValue !== undefined && rawValue !== null && Number.isInteger(value) && value >= 3) {
+        catalogDescriptionMaxLength = value
+      }
+      if (Array.isArray(config?.excludedSkills)) {
+        for (const item of config.excludedSkills) {
+          if (typeof item === 'string' && item.length > 0 && !excludedSkills.includes(item)) {
+            excludedSkills.push(item)
+          }
+        }
+      }
+      return { catalogDescriptionMaxLength, excludedSkills }
     }
   } catch {
     // fall back to the host default
   }
-  return DEFAULT_CATALOG_DESCRIPTION_MAX_LENGTH
+  return { catalogDescriptionMaxLength, excludedSkills }
+}
+
+/** Read the live dsh-tool-skill catalog description cap from the Cordis loader. */
+export function catalogDescriptionMaxLengthOf(ctx: Host): number {
+  return toolSkillConfigOf(ctx).catalogDescriptionMaxLength
+}
+
+/**
+ * Build ordered SkillViewOptions matching dsh-tool-skill's lookupFor():
+ * includes scope, cwd, host, and hostIsOnlyMachine when the host exposes
+ * workingDirectory/execHostPolicy, followed by safe fallbacks.
+ */
+export async function resolveSkillLookupAttempts(
+  ctx: Host,
+  scope?: unknown,
+  signal?: AbortSignal,
+): Promise<Record<string, unknown>[]> {
+  const attempts: Record<string, unknown>[] = []
+  const seen = new Set<string>()
+  const add = (options: Record<string, unknown>) => {
+    const key = JSON.stringify({
+      hasScope: options.scope !== undefined && options.scope !== null,
+      cwd: options.cwd ?? null,
+      host: options.host ?? null,
+      hostIsOnlyMachine: options.hostIsOnlyMachine ?? null,
+    })
+    if (seen.has(key)) return
+    seen.add(key)
+    attempts.push(options)
+  }
+  const base = (): Record<string, unknown> => {
+    const out: Record<string, unknown> = {}
+    if (scope !== undefined && scope !== null) out.scope = scope
+    if (signal) out.signal = signal
+    return out
+  }
+  const session = scope && typeof scope === 'object' ? (scope as Host).session : undefined
+  if (session) {
+    try {
+      const workingDirectory =
+        typeof ctx?.get === 'function' ? ctx.get('workingDirectory') : (ctx as Host)?.workingDirectory
+      const execHostPolicy = typeof ctx?.get === 'function' ? ctx.get('execHostPolicy') : (ctx as Host)?.execHostPolicy
+      if (workingDirectory) {
+        const canSwitch = execHostPolicy?.canSwitchHosts?.(session)
+        const hostIsOnlyMachine = canSwitch === false
+        const host = typeof workingDirectory.host === 'function' ? workingDirectory.host(session) : undefined
+        if (host && typeof host === 'object' && typeof host.cwd === 'string' && typeof host.id === 'string') {
+          add({ ...base(), cwd: host.cwd, host: host.id, hostIsOnlyMachine })
+        } else {
+          const directCwd = typeof workingDirectory.get === 'function' ? workingDirectory.get(session) : undefined
+          if (typeof directCwd === 'string' && directCwd.length > 0) {
+            add({ ...base(), cwd: directCwd })
+          } else if (typeof workingDirectory.ensure === 'function') {
+            const ensured = await workingDirectory.ensure(scope, signal)
+            if (typeof ensured === 'string' && ensured.length > 0) {
+              add({ ...base(), cwd: ensured })
+            }
+          }
+        }
+      }
+    } catch {
+      // fall through to scope-only and process.cwd() fallbacks
+    }
+  }
+  add(base())
+  add({ ...base(), cwd: process.cwd() })
+  return attempts
 }
 
 /**
@@ -804,18 +901,6 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
     return `value:${String(scope)}`
   }
 
-  const lookupOptions = (scope: unknown, cwd?: string): Record<string, unknown> => {
-    const options: Record<string, unknown> = {}
-    if (scope !== undefined && scope !== null) options.scope = scope
-    if (cwd !== undefined) options.cwd = cwd
-    return options
-  }
-
-  const lookupAttempts = (scope: unknown): Record<string, unknown>[] => [
-    lookupOptions(scope),
-    lookupOptions(scope, process.cwd()),
-  ]
-
   const staticKey = (scope: unknown, name: string, catalogMaxLength: number): string =>
     `${scopeKey(scope)}\u0000${catalogMaxLength}\u0000${name}`
 
@@ -826,6 +911,25 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
     reportCache = null
   }
   const offSkillsChange = ctx.on('skills/change', invalidate)
+
+  async function resolveReferenceIntegrity(summary: Host, definition: Host) {
+    try {
+      const baseDir =
+        (summary &&
+          typeof summary.resourceBase === 'object' &&
+          summary.resourceBase &&
+          summary.resourceBase.kind === 'directory' &&
+          summary.resourceBase.path) ||
+        (summary && typeof summary.path === 'string' ? dirname(summary.path) : null) ||
+        (definition && typeof definition.path === 'string' ? dirname(definition.path) : null)
+      if (baseDir && definition) {
+        return await checkReferences({ baseDir, content: definition.content, stat: statFile })
+      }
+    } catch {
+      return null
+    }
+    return null
+  }
 
   async function resolveStaticFromSummary(
     summary: Host,
@@ -848,23 +952,7 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
         if (gen === cacheGeneration) staticCache.set(key, null)
         return { status: 'unavailable', profile: null }
       }
-      // Reference integrity needs the filesystem view, so it is resolved here,
-      // while the skill directory is still known, and handed to the pure profile.
-      let integrity = null
-      try {
-        const baseDir =
-          (summary &&
-            typeof summary.resourceBase === 'object' &&
-            summary.resourceBase &&
-            summary.resourceBase.kind === 'directory' &&
-            summary.resourceBase.path) ||
-          (summary && typeof summary.path === 'string' ? dirname(summary.path) : null)
-        if (baseDir && definition) {
-          integrity = await checkReferences({ baseDir, content: definition.content, stat: statFile })
-        }
-      } catch {
-        integrity = null
-      }
+      const integrity = await resolveReferenceIntegrity(summary, definition)
       const profile = staticProfile(summary, definition, {
         integrity,
         catalogComplete,
@@ -896,16 +984,20 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
     const task = (async () => {
       let profile: StaticQuality | null = null
       let sawError = false
-      for (const options of lookupAttempts(scope)) {
+      for (const options of await resolveSkillLookupAttempts(ctx, scope)) {
         try {
           const snapshot =
             typeof ctx.skills.snapshot === 'function'
               ? await ctx.skills.snapshot(options)
               : { skills: await ctx.skills.list(options), complete: true }
+          sawError = false
           const summary = (snapshot?.skills ?? []).find((s: Host) => s.name === name)
           if (!summary) continue
           const definition = await ctx.skills.get(name, options)
+          if (!definition) continue
+          const integrity = await resolveReferenceIntegrity(summary, definition)
           profile = staticProfile(summary, definition, {
+            integrity,
             catalogComplete: snapshot?.complete !== false,
             catalogDescriptionMaxLength: catalogMaxLength,
           })
@@ -931,12 +1023,14 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
     gen: number,
     scope?: unknown,
     catalogMaxLength: number = DEFAULT_CATALOG_DESCRIPTION_MAX_LENGTH,
+    excludedSkills: readonly string[] = [],
   ): Promise<CatalogAudit> {
     if (!ctx?.skills) return emptyCatalogAudit('empty', true)
+    const excludedSet = new Set(excludedSkills)
     let snapshot: { skills?: Host[]; complete?: boolean } | null = null
     let chosenOptions: Record<string, unknown> = {}
     let sawError = false
-    for (const options of lookupAttempts(scope)) {
+    for (const options of await resolveSkillLookupAttempts(ctx, scope)) {
       try {
         snapshot =
           typeof ctx.skills.snapshot === 'function'
@@ -975,7 +1069,8 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
       const rendered = truncateCatalogDescription(summary.description, catalogMaxLength)
       const catalogDesc = rendered.text
       const catalogTruncated = rendered.truncated
-      const modelInvocable = !summary.invocation || summary.invocation.modelInvocable !== false
+      const modelInvocable =
+        !excludedSet.has(name) && (!summary.invocation || summary.invocation.modelInvocable !== false)
       const catalogTokens = estimateCatalogTokens(name, catalogDesc)
       if (modelInvocable) estimatedCatalogTokensPerTurn += catalogTokens
       if (!activeNames.has(name)) {
@@ -1291,7 +1386,7 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
     entries.sort((a, b) => (a.score.total ?? 0) - (b.score.total ?? 0))
     const skillScores = new Map(entries.map((entry) => [entry.skill, entry.score.total]))
     const ranking = rankingOf(entries)
-    const mcpRows = mcpServers(entries)
+    const mcpRows = mcpServers(entries, thresholds)
     const mcpAdvice = buildMcpAdvice(mcpRows, {
       errorRate: typeof config.mcpErrorRatePercent === 'number' ? config.mcpErrorRatePercent / 100 : undefined,
       toolErrorRate:
@@ -1315,7 +1410,7 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
     visibleSteps.sort((a, b) => (a.at ?? 0) - (b.at ?? 0))
     const catalog = options.skill
       ? emptyCatalogAudit()
-      : await buildCatalogAudit(activeNames, gen, scope, catalogMaxLength)
+      : await buildCatalogAudit(activeNames, gen, scope, catalogMaxLength, toolSkillConfigOf(ctx).excludedSkills)
     const report = {
       generatedAt: new Date().toISOString(),
       dataDir: store.dir,
@@ -1354,6 +1449,7 @@ export function createAnalyzer(ctx: Host, config: AnalyzerConfig) {
         weightsPercent: percentWeights(weights),
         thresholds,
         minSamples,
+        resamples: config.ciResamples ?? 200,
         rubricVersion: RUBRIC_VERSION,
         editBudgetMax: config.editBudgetMax ?? 4,
         customizable: true,

@@ -507,3 +507,54 @@ test('settings payload exposes board/config URLs for a custom dashboardPath', ()
   }
   assert.deepEqual(unversioned.pages, { board: '/x', config: '/x/config' })
 })
+
+test('renderHtml handles unsorted thresholds consistently and escapes ranking.note', () => {
+  const report = partial<Report>({
+    generatedAt: '2027-01-01T00:00:00.000Z',
+    dataDir: '/tmp/data',
+    totals: { invocations: 1, skills: 1, closed: 1, open: 0, storeError: null },
+    scoring: {
+      weights: { static: 0.3, reliability: 0.25, effectiveness: 0.3, efficiency: 0.15 },
+      thresholds: { pass: 70, excellent: 92, good: 85 },
+      minSamples: 3,
+      resamples: 200,
+    },
+    ranking: { significant: false, note: 'rank|note\n<script>alert(1)</script>' },
+    skills: [
+      {
+        skill: 'alpha',
+        source: 'user-dsh',
+        stats: {
+          loads: 1,
+          closed: 1,
+          open: 0,
+          loadOkRate: 1,
+          errRate: 0,
+          correctionRate: 0,
+          ignoreRate: 0,
+          avgToolCalls: 1,
+          p50LoadMs: 10,
+          p95LoadMs: 10,
+          tokens: { input: 0, output: 0, cacheRead: 0, calls: 0, total: 0, billable: 0, perLoad: 0 },
+          feedback: { positive: 0, negative: 0, categories: {}, notes: [] },
+          models: {},
+          mcp: {},
+        },
+        score: { total: 88, grade: 'B', provisional: true, ci: null, dimensions: {} },
+        advice: [],
+        staticQuality: null,
+        modelMix: [],
+        modelBreakdown: [],
+      } as never,
+    ],
+    runs: [],
+    mcpServers: [],
+    mcpAdvice: [],
+    edits: [],
+    loopPlans: [],
+    validity: null,
+  })
+  const html = renderHtml(report, { base: '/skill-eval', lang: 'en' })
+  assert.ok(html.includes('class="total" style="color:#5c9e2f"'), '88 with unsorted 92/85/70 uses good green')
+  assert.equal(html.includes('<script>alert(1)</script>'), false)
+})

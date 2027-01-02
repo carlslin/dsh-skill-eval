@@ -1316,3 +1316,207 @@ test('out-of-order async static resolves do not regress the fingerprint or dupli
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('manual /skill-name invocation window joins with its skill record in foldSamples', async () => {
+  const { foldSamples } = await import('../src/lib/store.ts')
+  const { dir, store } = await tempStore()
+  const ctx = fakeCtx()
+  const recorder = createRecorder(ctx, { windowToolCalls: 12, windowTtlMs: 60_000 }, { store })
+  try {
+    ctx.emit(
+      'agent/pre-step',
+      {
+        agent,
+        turn: 1,
+        step: 1,
+        messages: [
+          {
+            id: 'inv-msg-1',
+            source: { kind: 'skill-invocation', name: 'my-skill' },
+            content: [{ type: 'text', text: '# My Skill' }],
+          },
+        ],
+      },
+      () => undefined,
+    )
+    toolResult(ctx, 'bash', { command: 'echo ok' }, { isError: false })
+    ctx.emit('agent/turn-stopping', { agent, turn: 1 })
+    const records = await settle(store)
+    const folded = foldSamples(records)
+    const group = folded.find((g) => g.skill === 'my-skill')
+    assert.ok(group, 'folded samples must include /skill-name invocation')
+    assert.equal(group.samples[0].window?.toolCalls, 1)
+  } finally {
+    await recorder.dispose()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('feedbackSession.notes survive restart on a multi-message window with no prior message ratings', async () => {
+  const { dir, store } = await tempStore()
+  const firstCtx = fakeCtx()
+  const first = createRecorder(firstCtx, { windowToolCalls: 12, windowTtlMs: 60_000 }, { store })
+  try {
+    toolResult(firstCtx, 'skill', { name: 'pdf' }, { isError: false })
+    sessionEvent(firstCtx, 'assistant/message', { message: { id: 'msg-1' } }, agent.id)
+    sessionEvent(firstCtx, 'assistant/message', { message: { id: 'msg-2' } }, agent.id)
+    sessionEvent(firstCtx, 'feedback/record', { text: 'keep this session note', category: 'ux' }, agent.id)
+    firstCtx.emit('agent/turn-stopping', { agent, turn: 1 })
+    firstCtx.emit('agent/inbox/claimed', { agent, message: { content: [{ type: 'text', text: 'next' }] } })
+    await settle(store)
+  } finally {
+    await first.dispose()
+  }
+
+  const secondCtx = fakeCtx()
+  const second = createRecorder(secondCtx, { windowToolCalls: 12, windowTtlMs: 60_000 }, { store })
+  try {
+    sessionEvent(
+      secondCtx,
+      'feedback/message-put',
+      { item: { messageId: 'msg-1', rating: 'positive', note: 'good reply' } },
+      agent.id,
+    )
+    await second.flush()
+    const records = await settle(store)
+    const latest = records.filter((r) => r.t === 'window' && r.sessionId === agent.id).at(-1) as Fake | undefined
+    assert.ok(latest)
+    assert.ok(
+      (latest.feedbackSession?.notes ?? []).includes('keep this session note'),
+      `expected session note preserved, got ${JSON.stringify(latest.feedbackSession)}`,
+    )
+  } finally {
+    await second.dispose()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('retired windows from session A do not intercept feedback for session B', async () => {
+  const { dir, store } = await tempStore()
+  const ctx = fakeCtx()
+  const recorder = createRecorder(ctx, { windowToolCalls: 12, windowTtlMs: 60_000 }, { store })
+  try {
+    const agentA = { id: 'session-A', session: { header: { origin: 'user' } } }
+    const agentB = { id: 'session-B', session: { header: { origin: 'user' } } }
+    ctx.emit(
+      'tools/result',
+      { callId: 'ca', name: 'skill', arguments: { name: 'alpha' }, agent: agentA },
+      { isError: false, value: null, content: [] },
+    )
+    sessionEvent(ctx, 'assistant/message', { message: { id: 'shared-msg' } }, agentA.id)
+    ctx.emit('agent/turn-stopping', { agent: agentA, turn: 1 })
+    ctx.emit('agent/inbox/claimed', { agent: agentA, message: { content: [{ type: 'text', text: 'next' }] } })
+
+    ctx.emit(
+      'tools/result',
+      { callId: 'cb', name: 'skill', arguments: { name: 'beta' }, agent: agentB },
+      { isError: false, value: null, content: [] },
+    )
+    sessionEvent(ctx, 'assistant/message', { message: { id: 'shared-msg' } }, agentB.id)
+    sessionEvent(
+      ctx,
+      'feedback/message-put',
+      { item: { messageId: 'shared-msg', rating: 'positive', category: 'good' } },
+      agentB.id,
+    )
+    ctx.emit('agent/turn-stopping', { agent: agentB, turn: 1 })
+    const records = await settle(store)
+    const winA = records.filter((r) => r.t === 'window' && r.sessionId === agentA.id).at(-1) as Fake | undefined
+    const winB = records.filter((r) => r.t === 'window' && r.sessionId === agentB.id).at(-1) as Fake | undefined
+    assert.equal(winA?.feedback?.positive ?? 0, 0, 'session A retired window must not receive session B feedback')
+    assert.equal(winB?.feedback?.positive, 1)
+  } finally {
+    await recorder.dispose()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('feedback/record persists immediately on a turn-ended open window', async () => {
+  const { dir, store } = await tempStore()
+  const ctx = fakeCtx()
+  const recorder = createRecorder(ctx, { windowToolCalls: 12, windowTtlMs: 60_000 }, { store })
+  try {
+    toolResult(ctx, 'skill', { name: 'pdf' }, { isError: false })
+    ctx.emit('agent/turn-stopping', { agent, turn: 1 })
+    let records = await settle(store)
+    const before = records.length
+    sessionEvent(ctx, 'feedback/record', { text: 'great workflow', category: 'ux' }, agent.id)
+    records = await settle(store)
+    assert.ok(records.length > before, 'feedback/record must persist immediately after turn-end')
+    const latest = records.filter((r) => r.t === 'window').at(-1) as Fake | undefined
+    assert.ok((latest?.feedbackSession?.notes ?? []).includes('great workflow'))
+    assert.equal(latest?.closeReason, 'turn-end')
+  } finally {
+    await recorder.dispose()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('concurrent persisted feedback repairs serialize without losing updates or resurrecting deletes', async () => {
+  const { dir, store } = await tempStore()
+  const firstCtx = fakeCtx()
+  const first = createRecorder(firstCtx, { windowToolCalls: 12, windowTtlMs: 60_000 }, { store })
+  try {
+    toolResult(firstCtx, 'skill', { name: 'pdf' }, { isError: false })
+    sessionEvent(firstCtx, 'assistant/message', { message: { id: 'msg-1' } }, agent.id)
+    sessionEvent(firstCtx, 'assistant/message', { message: { id: 'msg-2' } }, agent.id)
+    firstCtx.emit('agent/turn-stopping', { agent, turn: 1 })
+    firstCtx.emit('agent/inbox/claimed', { agent, message: { content: [{ type: 'text', text: 'next' }] } })
+    await settle(store)
+  } finally {
+    await first.dispose()
+  }
+
+  const secondCtx = fakeCtx()
+  const second = createRecorder(secondCtx, { windowToolCalls: 12, windowTtlMs: 60_000 }, { store })
+  try {
+    // Fire concurrent put(msg-1), put(msg-2), delete(msg-1).
+    sessionEvent(secondCtx, 'feedback/message-put', { item: { messageId: 'msg-1', rating: 'positive' } }, agent.id)
+    sessionEvent(secondCtx, 'feedback/message-put', { item: { messageId: 'msg-2', rating: 'negative' } }, agent.id)
+    sessionEvent(secondCtx, 'feedback/message-delete', { messageId: 'msg-1' }, agent.id)
+    await second.flush()
+    const records = await settle(store)
+    const latest = records.filter((r) => r.t === 'window').at(-1) as Fake | undefined
+    assert.ok(latest)
+    assert.equal(latest.feedbackItems?.['msg-1'], undefined, 'deleted msg-1 must not be resurrected')
+    assert.equal(latest.feedbackItems?.['msg-2']?.rating, 'negative', 'concurrent msg-2 rating must survive')
+    assert.equal(latest.feedback?.positive, 0)
+    assert.equal(latest.feedback?.negative, 1)
+  } finally {
+    await second.dispose()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('ensureFingerprintSeed ignores rejected edits when seeding lastEditAt', async () => {
+  const { dir, store } = await tempStore()
+  await store.append({ t: 'edit', at: 5000, skill: 'seeded-skill', verdict: 'reject', dimension: 'static' })
+  await store.append({ t: 'static', at: 1000, skill: 'seeded-skill', static: { contentHash: 'hash-v1', score: 80 } })
+  await store.queue
+  const ctx = fakeCtx()
+  const recorder = createRecorder(
+    ctx,
+    { windowToolCalls: 12 },
+    {
+      store,
+      resolveSkill: async () => ({
+        summary: { name: 'seeded-skill', description: 'Use when seeding.' },
+        definition: { content: 'new body different hash' },
+        catalogComplete: true,
+      }),
+    },
+  )
+  try {
+    toolResult(ctx, 'skill', { name: 'seeded-skill' }, { isError: false })
+    const records = await settle(store)
+    const autoEdits = records.filter((r) => r.t === 'edit' && r.skill === 'seeded-skill' && r.verdict !== 'reject')
+    assert.equal(
+      autoEdits.length,
+      1,
+      'rejected edit at 5000 must not suppress auto-detected edit after static hash-v1 at 1000',
+    )
+  } finally {
+    await recorder.dispose()
+    await rm(dir, { recursive: true, force: true })
+  }
+})

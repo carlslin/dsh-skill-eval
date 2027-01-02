@@ -704,3 +704,74 @@ test('small-sample cap wording does not claim a CI past the threshold is inside 
   assert.match(rule.evidence, /small[- ]sample/i)
   assert.equal(rule.evidence.includes('not outside noise yet'), false)
 })
+
+test('body-too-long skips 0-line and <=500-line bodies and fires above 500 lines', () => {
+  const baseStats = aggregate([
+    sample({ window: { toolCalls: 2, errors: 0, corrections: [], otherSkills: [], turnEnded: true } }),
+  ])
+  const zero = buildAdvice({
+    stats: baseStats,
+    static: { bodyLines: 0, failedChecks: [], checks: [], score: 80, resolved: true } as never,
+    score: { dimensions: {} },
+    minSamples: 1,
+    windows: [],
+  })
+  assert.equal(
+    zero.find((item) => item.id === 'body-too-long'),
+    undefined,
+  )
+
+  const exact500 = buildAdvice({
+    stats: baseStats,
+    static: { bodyLines: 500, failedChecks: [], checks: [], score: 80, resolved: true } as never,
+    score: { dimensions: {} },
+    minSamples: 1,
+    windows: [],
+  })
+  assert.equal(
+    exact500.find((item) => item.id === 'body-too-long'),
+    undefined,
+  )
+
+  const over500 = buildAdvice({
+    stats: baseStats,
+    static: {
+      bodyLines: 501,
+      failedChecks: [{ id: 'body-compact', fraction: 0.9 }],
+      checks: [{ id: 'body-compact', fraction: 0.9 }],
+      score: 80,
+      resolved: true,
+    } as never,
+    score: { dimensions: {} },
+    minSamples: 1,
+    windows: [],
+  })
+  assert.ok(byId(over500, 'body-too-long'))
+})
+
+test('edit-unmeasured distinguishes disabled CI (score.ci === null) from overlapping CIs', () => {
+  const stats = aggregate(
+    Array.from({ length: 4 }, () =>
+      sample({ window: { toolCalls: 2, errors: 0, corrections: [], otherSkills: [], turnEnded: true } }),
+    ),
+  )
+  const noCi = buildAdvice({
+    stats,
+    static: null,
+    score: { ci: null, dimensions: {} },
+    minSamples: 3,
+    windows: [],
+    editImpact: {
+      before: { loads: 4, score: 70 },
+      after: { loads: 4, score: 75 },
+      delta: 5,
+      significant: false,
+      direction: 'insufficient',
+      dimension: 'static',
+      hypothesis: 'test disabled ci',
+    },
+  })
+  const rule = byId(noCi, 'edit-unmeasured')
+  assert.ok(rule)
+  assert.doesNotMatch(String(rule.evidence), /overlapping/i)
+})

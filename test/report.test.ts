@@ -14,8 +14,11 @@ import {
   normalizeWeights,
   percentWeights,
   rankingOf,
+  resolveSkillLookupAttempts,
   resolveThresholds,
+  toolSkillConfigOf,
 } from '../src/lib/report.ts'
+import { mcpServers, runsOf } from '../src/lib/runs.ts'
 import type { Fake, Fn } from './helpers.ts'
 import { estimateCatalogTokens, staticProfile, type SkillSummary } from '../src/lib/score.ts'
 import { partial } from './helpers.ts'
@@ -2575,6 +2578,249 @@ test('model breakdown includes all models and the unknown bucket consistently wi
     assert.ok(unknown, 'unknown model bucket must be present in modelBreakdown')
     assert.equal(unknown.loads, 1)
     assert.ok(entry.modelMix.some((row) => row.model === 'unknown'))
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('resolveSkillLookupAttempts uses workingDirectory.host and execHostPolicy.canSwitchHosts', async () => {
+  const ctx = {
+    workingDirectory: {
+      host: () => ({ cwd: '/workspace', id: 'remote-box' }),
+      get: async () => '/workspace',
+      ensure: async () => '/ensured',
+    },
+    execHostPolicy: { canSwitchHosts: () => true },
+  }
+  const attempts = await resolveSkillLookupAttempts(ctx, { id: 'a1', session: {} })
+  assert.ok(attempts.length > 0)
+  assert.equal(attempts[0].cwd, '/workspace')
+  assert.equal(attempts[0].host, 'remote-box')
+  assert.equal(attempts[0].hostIsOnlyMachine, false)
+
+  const fallbackCtx = {
+    workingDirectory: {
+      get: () => undefined,
+      ensure: async () => '/ensured-fallback',
+    },
+    execHostPolicy: { canSwitchHosts: () => false },
+  }
+  const fallback = await resolveSkillLookupAttempts(fallbackCtx, { id: 'a2', session: {} })
+  assert.ok(fallback.some((a) => a.cwd === '/ensured-fallback'))
+})
+
+test('toolSkillConfigOf handles Map entries and excludes excludedSkills from catalog token totals', async () => {
+  const loaderEntries = new Map([
+    [
+      'entry-1',
+      {
+        options: {
+          name: 'dsh-tool-skill',
+          config: { catalogDescriptionMaxLength: 200, excludedSkills: ['hidden-skill'] },
+        },
+      },
+    ],
+  ])
+  const cfg = toolSkillConfigOf({ loader: { entries: loaderEntries } })
+  assert.equal(cfg.catalogDescriptionMaxLength, 200)
+  assert.ok(cfg.excludedSkills.includes('hidden-skill'))
+
+  const dir = await mkdtemp(path.join(tmpdir(), 'skill-eval-excluded-'))
+  try {
+    const ctx = {
+      on: () => () => {},
+      loader: { entries: loaderEntries },
+      skills: {
+        async snapshot() {
+          return {
+            skills: [
+              {
+                name: 'visible-skill',
+                description: 'Visible skill description.',
+                invocation: { modelInvocable: true },
+              },
+              {
+                name: 'hidden-skill',
+                description: 'Hidden skill description.'.repeat(5),
+                invocation: { modelInvocable: true },
+              },
+            ],
+            complete: true,
+          }
+        },
+        async get(name: string) {
+          return { content: `# ${name}\n\nbody` }
+        },
+      },
+    }
+    const report = await createAnalyzer(ctx, { dataDir: dir }).build()
+    assert.equal(report.catalog?.totalSkills, 2)
+    const hidden = report.catalog?.unused.find((s) => s.skill === 'hidden-skill')
+    const visible = report.catalog?.unused.find((s) => s.skill === 'visible-skill')
+    assert.equal(hidden?.modelInvocable, false, 'excludedSkills must mark skill non-model-invocable')
+    assert.equal(visible?.modelInvocable, true)
+    assert.equal(
+      report.catalog?.estimatedCatalogTokensPerTurn,
+      visible?.catalogTokens,
+      'excludedSkills must not add to estimatedCatalogTokensPerTurn',
+    )
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('legacyStaticFingerprint ignores security.scannedAt differences', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'skill-eval-legacy-fp-'))
+  try {
+    const store = new EventStore(dir)
+    const t0 = 1_700_000_000_000
+    await store.append({
+      t: 'static',
+      at: t0,
+      skill: 'fp-skill',
+      static: {
+        name: 'fp-skill',
+        description: 'Same description.',
+        bodyLines: 5,
+        sectionCount: 1,
+        resolved: true,
+        checks: [],
+        score: 85,
+        failedChecks: [],
+        security: { scannedAt: t0, ruleset: 'old', findings: [] },
+      },
+    })
+    await store.append({
+      t: 'skill',
+      at: t0 + 1000,
+      sessionId: 's1',
+      skill: 'fp-skill',
+      callId: 'c1',
+      ok: true,
+      windowId: 's1:c1',
+    })
+    await store.append({
+      t: 'static',
+      at: t0 + 2000,
+      skill: 'fp-skill',
+      static: {
+        name: 'fp-skill',
+        description: 'Same description.',
+        bodyLines: 5,
+        sectionCount: 1,
+        resolved: true,
+        checks: [],
+        score: 85,
+        failedChecks: [],
+        security: { scannedAt: t0 + 99999, ruleset: 'old', findings: [] },
+      },
+    })
+    await store.append({
+      t: 'skill',
+      at: t0 + 3000,
+      sessionId: 's1',
+      skill: 'fp-skill',
+      callId: 'c2',
+      ok: true,
+      windowId: 's1:c2',
+    })
+    await store.queue
+    const report = await createAnalyzer(fakeCtx(), { dataDir: dir }).build()
+    const versions = report.skills[0].versions ?? []
+    assert.ok(versions.length <= 1, 'scannedAt-only change must not split legacy static into multiple versions')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('report emits scoring.resamples, honors custom mcpServer thresholds, and deduplicates runsOf invocations', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'skill-eval-scoring-runs-'))
+  try {
+    const store = new EventStore(dir)
+    const now = Date.now()
+    await store.append({
+      t: 'skill',
+      at: now,
+      sessionId: 's1',
+      skill: 'inv-skill',
+      callId: 'c1',
+      via: 'invocation',
+      ok: true,
+      windowId: 'inv:s1:c1',
+    })
+    await store.append({
+      t: 'window',
+      at: now,
+      sessionId: 's1',
+      skill: 'inv-skill',
+      windowId: 'inv:s1:c1',
+      toolCalls: 1,
+      errors: 0,
+    })
+    await store.queue
+    const report = await createAnalyzer(fakeCtx(), { dataDir: dir, ciResamples: 42 }).build()
+    assert.equal(report.scoring.resamples, 42)
+
+    const servers = mcpServers(
+      [
+        {
+          stats: {
+            mcp: {
+              srv: {
+                calls: 10,
+                errors: 1,
+                ms: 12000,
+                samples: [1200, 1200, 1200, 1200, 1200],
+                tools: { t1: { calls: 10, errors: 1, ms: 12000, samples: [1200, 1200] } },
+              },
+            },
+          },
+        } as Fake,
+      ],
+      { mcpErrorRatePercent: 5, mcpP95Ms: 1000, mcpToolErrorRatePercent: 5, mcpToolP95Ms: 1000 } as Fake,
+    )
+    assert.equal(servers[0]?.server, 'srv')
+    assert.ok((servers[0]?.errorRate ?? 0) >= 0.05)
+
+    const runs = runsOf(
+      [
+        {
+          t: 'skill',
+          at: now,
+          sessionId: 's1',
+          skill: 'inv-skill',
+          callId: 'c1',
+          via: 'invocation',
+          ok: true,
+          windowId: 'inv:s1:c1',
+        },
+        {
+          t: 'skill',
+          at: now + 1,
+          sessionId: 's1',
+          skill: 'inv-skill',
+          callId: 'c1',
+          via: 'invocation',
+          ok: true,
+          windowId: 'inv:s1:c1',
+        },
+        {
+          t: 'window',
+          at: now + 2,
+          sessionId: 's1',
+          skill: 'inv-skill',
+          windowId: 'inv:s1:c1',
+          toolCalls: 1,
+          errors: 0,
+        },
+      ],
+      new Map([['inv-skill', 80]]),
+      resolveThresholds({}),
+      3,
+      200,
+    )
+    assert.equal(runs.length, 1, 'duplicate via:invocation events must deduplicate in runsOf')
+    assert.equal(runs[0]?.loads, 1, 'duplicate via:invocation events must count as 1 load')
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

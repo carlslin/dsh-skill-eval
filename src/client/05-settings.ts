@@ -66,11 +66,29 @@ function settingsPageHint(kind: 'board' | 'config'): string | null {
 }
 
 // One generation counter for reads and writes: a slow GET must not overwrite
-// the values a newer save just persisted.
+// the values a newer save just persisted. Track activeSaves separately so a
+// GET that supersedes a pending POST never deadlocks saving:true forever.
 let settingsGeneration = 0
+let activeSaves = 0
+
+async function fetchWithSettingsTimeout(url: string, init: RequestInit): Promise<Response> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => {
+    try {
+      controller.abort()
+    } catch {
+      // best effort
+    }
+  }, reportTimeoutMs())
+  try {
+    return await fetch(url, { ...init, signal: controller.signal })
+  } finally {
+    clearTimeout(timer)
+  }
+}
 
 async function fetchSettingsPayload(url: string): Promise<SettingsPayload> {
-  const response = await fetch(url, { headers: { accept: 'application/json' } })
+  const response = await fetchWithSettingsTimeout(url, { headers: { accept: 'application/json' } })
   const type =
     (response.headers && typeof response.headers.get === 'function' && response.headers.get('content-type')) || ''
   if (!response.ok || type.indexOf('json') === -1) {
@@ -119,7 +137,7 @@ async function postSettingsPayload(
   url: string,
   values: Record<string, unknown>,
 ): Promise<{ response: Response; payload: SettingsSavePayload }> {
-  const response = await fetch(url, {
+  const response = await fetchWithSettingsTimeout(url, {
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'application/json', 'x-skill-eval-config': '1' },
     body: JSON.stringify(values),
@@ -143,6 +161,7 @@ async function postSettingsPayload(
 async function saveSettings(values: Record<string, unknown>): Promise<boolean> {
   // Invalidate any in-flight GET; its snapshot predates this save.
   const generation = (settingsGeneration += 1)
+  activeSaves += 1
   const isCurrent = () => generation === settingsGeneration
   settingsStore.set((state) => ({ ...state, saving: true, error: null, savedAt: 0 }))
   try {
@@ -157,34 +176,38 @@ async function saveSettings(values: Record<string, unknown>): Promise<boolean> {
     const { response, payload } = result
     if (!isCurrent()) return false
     if (!response.ok || payload.saved !== true) {
-      if (!isCurrent()) return false
       settingsStore.set((state) => ({
         ...state,
-        saving: false,
+        saving: activeSaves > 1,
         savedAt: 0,
         error: payload.errors?.[0]?.message ?? 'HTTP ' + response.status,
       }))
       return false
     }
-    if (!isCurrent()) return false
     settingsStore.set((state) => ({
       ...state,
-      saving: false,
+      saving: activeSaves > 1,
       data: { ...(state.data ?? {}), values: payload.values },
       savedAt: Date.now(),
     }))
     // Re-score the board and turn strip with the newly saved configuration.
     load()
+    if (store.get().timeRange && store.get().timeRange !== 'all') loadTurnReport()
     return true
   } catch (error) {
     if (!isCurrent()) return false
     settingsStore.set((state) => ({
       ...state,
-      saving: false,
+      saving: activeSaves > 1,
       savedAt: 0,
       error: error instanceof Error ? error.message : String(error),
     }))
     return false
+  } finally {
+    activeSaves = Math.max(0, activeSaves - 1)
+    if (activeSaves === 0) {
+      settingsStore.set((state) => (state.saving ? { ...state, saving: false } : state))
+    }
   }
 }
 
@@ -200,8 +223,11 @@ function SettingsForm(props: { webOpen?: boolean; inDialog?: boolean }) {
     let alive = true
     // A success banner from a previous mount must not reappear on reopen.
     settingsStore.set((current) => (current.savedAt ? { ...current, savedAt: 0 } : current))
+    const expectedGeneration = settingsGeneration + 1
     fetchSettings().catch((error) => {
-      if (alive) settingsStore.set((current) => ({ ...current, loading: false, error: error.message }))
+      if (alive && settingsGeneration === expectedGeneration) {
+        settingsStore.set((current) => ({ ...current, loading: false, error: error.message }))
+      }
     })
     return () => {
       alive = false

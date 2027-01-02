@@ -28,6 +28,7 @@
     "accept": "node scripts/accept.mjs",
     "verify": "node scripts/verify-live.mjs",
     "doctor": "node scripts/doctor.mjs",
+    "migrate": "node scripts/migrate.mjs",
     "release:check": "npm run compile && npm run format:check && npm run lint && npm run typecheck && node scripts/doctor.mjs --release && node --experimental-strip-types --test \"test/**/*.test.ts\" && node scripts/accept.mjs",
     "release:pack": "node -e \"require('node:fs').mkdirSync('dist',{recursive:true})\" && npm pack --pack-destination dist",
     "format": "prettier --write .",
@@ -40,16 +41,15 @@
   "peerDependencies": {
     "@deepseek-ai/schemastery": "^3.18.2"
   },
+  "engines": {
+    "dsh": ">=0.2.0"
+  },
   "dsh": {
-    "engines": {
-      "dsh": ">=0.2.0"
-    },
     "bundle": {
       "patch": "./cordis.patch.yml"
     },
     "client": {
-      "platform": "web",
-      "immediately": true
+      "platform": "web"
     }
   },
   "files": [
@@ -97,7 +97,8 @@
     "dsh-skill-eval-doctor": "scripts/doctor.mjs",
     "dsh-skill-eval-accept": "scripts/accept.mjs",
     "dsh-skill-eval-export": "scripts/export.mjs",
-    "dsh-skill-eval-trigger": "scripts/trigger.mjs"
+    "dsh-skill-eval-trigger": "scripts/trigger.mjs",
+    "dsh-skill-eval-migrate": "scripts/migrate.mjs"
   },
   "author": "dsh-skill-eval contributors",
   "keywords": [

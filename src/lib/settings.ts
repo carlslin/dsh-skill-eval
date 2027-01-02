@@ -336,26 +336,27 @@ const INTEGER_KEYS = new Set([
 const THRESHOLD_KEYS = ['thresholds.excellent', 'thresholds.good', 'thresholds.pass'] as const
 type ThresholdLeaf = 'excellent' | 'good' | 'pass'
 
+function parseFiniteThreshold(raw: unknown): number | undefined {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : undefined
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const value = Number(raw)
+    return Number.isFinite(value) ? value : undefined
+  }
+  return undefined
+}
+
 /** Read a base threshold from a config-shaped object, flat settings map, or band object. */
 function baseThreshold(base: unknown, leaf: ThresholdLeaf): number | undefined {
   if (!base || typeof base !== 'object' || Array.isArray(base)) return undefined
   const raw = base as Record<string, unknown>
-  const flat = raw[`thresholds.${leaf}`]
-  if (flat !== undefined) {
-    const value = Number(flat)
-    if (Number.isFinite(value)) return value
-  }
+  const flat = parseFiniteThreshold(raw[`thresholds.${leaf}`])
+  if (flat !== undefined) return flat
   const nested = raw.thresholds
   if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
-    const value = Number((nested as Record<string, unknown>)[leaf])
-    if (Number.isFinite(value)) return value
+    const value = parseFiniteThreshold((nested as Record<string, unknown>)[leaf])
+    if (value !== undefined) return value
   }
-  const direct = raw[leaf]
-  if (direct !== undefined && (typeof direct === 'number' || typeof direct === 'string')) {
-    const value = Number(direct)
-    if (Number.isFinite(value)) return value
-  }
-  return undefined
+  return parseFiniteThreshold(raw[leaf])
 }
 
 /**

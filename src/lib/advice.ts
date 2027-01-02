@@ -531,7 +531,7 @@ export function buildAdvice({
       })
     }
     for (const check of sp.failedChecks ?? []) {
-      if (check.id === 'body-compact' && check.fraction < 1) {
+      if (check.id === 'body-compact' && check.fraction < 1 && (sp.bodyLines ?? 0) > 500) {
         out.push({
           id: 'body-too-long',
           severity: 'warning',
@@ -720,6 +720,7 @@ export function buildAdvice({
         fix: 'Keep it and continue in the same direction; target the dimensions that are still unresolved instead of re-editing this one.',
       })
     } else if (editImpact.direction === 'insufficient' || before.loads < minSamples || after.loads < minSamples) {
+      const intervalsDisabled = before.loads >= minSamples && after.loads >= minSamples && score?.ci === null
       out.push({
         id: 'edit-unmeasured',
         severity: 'info',
@@ -728,8 +729,12 @@ export function buildAdvice({
         evidence:
           (before.loads < minSamples || after.loads < minSamples
             ? 'not enough windows on one side of the edit: '
-            : 'the before/after intervals overlap, so the edit is not yet distinguishable from noise: ') + scope,
-        fix: 'Run this skill a few more times (at least minSamples) so the before/after comparison has statistical meaning before keeping or reverting the edit.',
+            : intervalsDisabled
+              ? 'bootstrap intervals are disabled or unavailable for this comparison: '
+              : 'the before/after intervals overlap, so the edit is not yet distinguishable from noise: ') + scope,
+        fix: intervalsDisabled
+          ? 'Enable bootstrap intervals (ciResamples > 0) and re-read before keeping or reverting the edit.'
+          : 'Run this skill a few more times (at least minSamples) so the before/after comparison has statistical meaning before keeping or reverting the edit.',
       })
     }
   }

@@ -175,8 +175,10 @@ export function renderImpactMarkdown(
   }
   for (const comparison of impact.comparisons) {
     const when = formatTimestamp(comparison.at)
-    lines.push(`### ${when} · ${comparison.dimension ?? 'unspecified'} · ${comparison.verdict}`)
-    if (comparison.hypothesis) lines.push(`hypothesis: ${comparison.hypothesis}`)
+    lines.push(
+      `### ${when} · ${escapeMdCell(comparison.dimension ?? 'unspecified')} · ${escapeMdCell(comparison.verdict)}`,
+    )
+    if (comparison.hypothesis) lines.push(`hypothesis: ${escapeMdCell(comparison.hypothesis)}`)
     lines.push(`- ${comparison.note}`)
     if (comparison.delta !== null) {
       lines.push(

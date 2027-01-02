@@ -66,7 +66,10 @@ export function parseCliArgs(
       i += 1
       continue
     }
-    if (arg.startsWith('--')) continue
+    if (arg.startsWith('--')) {
+      if (arg === '--release' || arg === '--help' || arg === '-h') continue
+      throw new Error(`unknown flag: ${arg}`)
+    }
     if (baseArg === null) baseArg = arg
   }
   return { baseArg, values }
@@ -124,7 +127,7 @@ function parseSetCookies(headers: Headers, handshakePath: string, now = Date.now
     typeof headers.getSetCookie === 'function'
       ? headers.getSetCookie()
       : [headers.get('set-cookie')].filter((item): item is string => Boolean(item))
-  const cookies: StoredCookie[] = []
+  const byKey = new Map<string, StoredCookie>()
   for (const raw of rawCookies) {
     const parts = String(raw).split(';')
     const pair = (parts.shift() ?? '').trim()
@@ -147,26 +150,30 @@ function parseSetCookies(headers: Headers, handshakePath: string, now = Date.now
       if (key === 'path' && val.startsWith('/')) pathAttr = val
       else if (key === 'secure') secure = true
       else if (key === 'max-age') {
-        const seconds = Number(val)
-        if (Number.isFinite(seconds)) maxAge = seconds
+        if (/^-?\d+$/.test(val)) maxAge = Number(val)
       } else if (key === 'expires') {
         const parsed = Date.parse(val)
         if (Number.isFinite(parsed)) expiresHeader = parsed
       }
     }
+    const cookiePath = pathAttr ?? defaultCookiePath(handshakePath)
+    const mapKey = `${name}\u0000${cookiePath}`
     let expiresAt: number | null = null
     if (maxAge !== null) expiresAt = now + maxAge * 1000
     else if (expiresHeader !== null) expiresAt = expiresHeader
-    if (expiresAt !== null && expiresAt <= now) continue
-    cookies.push({
+    if (expiresAt !== null && expiresAt <= now) {
+      byKey.delete(mapKey)
+      continue
+    }
+    byKey.set(mapKey, {
       name,
       value,
-      path: pathAttr ?? defaultCookiePath(handshakePath),
+      path: cookiePath,
       secure,
       expiresAt,
     })
   }
-  return cookies
+  return [...byKey.values()]
 }
 
 function cookiePathMatches(cookiePath: string, requestPath: string): boolean {
@@ -196,7 +203,7 @@ async function authCookieFor(
   } catch {
     return { cleanBase: base, cookie: null }
   }
-  const cleanBase = `${parsed.origin}${parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/$/, '')}`
+  const cleanBase = `${parsed.origin}${parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/+$/, '')}`
   const token = parsed.searchParams.get('token') || process.env.DSH_WEB_TOKEN || ''
   const cacheKey = `${cleanBase}|${token}`
   let target: URL | null
@@ -257,8 +264,10 @@ export async function httpGet(
   try {
     const headers: Record<string, string> = cookie ? { cookie } : {}
     let response: Response
+    let body: string
     try {
       response = await fetch(url, { headers, signal: controller.signal })
+      body = await response.text()
     } catch (cause) {
       const raw = cause as { code?: unknown; message?: unknown; name?: unknown } | null
       const detail = sanitizeErrorText(
@@ -268,12 +277,14 @@ export async function httpGet(
             ? raw.message
             : 'fetch failed',
       )
-      const message = `${sanitizeErrorText(url)} is unreachable (${detail})`
+      const invalidUrl = /Failed to parse URL|Invalid URL/i.test(detail)
+      const message = invalidUrl
+        ? `invalid URL ${sanitizeErrorText(url)} (${detail})`
+        : `${sanitizeErrorText(url)} is unreachable (${detail})`
       const error = new Error(message) as Error & { unreachable?: boolean }
-      if (!/Failed to parse URL|Invalid URL/i.test(detail)) error.unreachable = true
+      if (!invalidUrl) error.unreachable = true
       throw error
     }
-    const body = await response.text()
     const type = response.headers.get('content-type') || ''
     if (!response.ok) throw new Error(`${url} → HTTP ${response.status}`)
     if (expectType && type.indexOf(expectType) === -1) {

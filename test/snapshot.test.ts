@@ -422,3 +422,88 @@ test('the per-turn markdown board lists only the skills loaded in that turn', as
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('TurnKey.scope forwards scope to analyzer.build', async () => {
+  const dir = await tempDir()
+  const scopes: unknown[] = []
+  const scope = { id: 'agent-scope-1' }
+  const analyzer = {
+    async build(options?: { scope?: unknown }) {
+      scopes.push(options?.scope)
+      return REPORT
+    },
+  }
+  try {
+    const snapshots = createSnapshots({ analyzer, dir, debounceMs: 5, enabled: true, turnReports: true })
+    snapshots.request({ sessionId: 'session-a', turn: 1, scope })
+    await new Promise((r) => setTimeout(r, 40))
+    await snapshots.dispose()
+    assert.ok(scopes.includes(scope), 'TurnKey.scope must be forwarded to analyzer.build')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('renderTurnReportsMarkdown escapes pipe/newline cells and tolerates missing bytes', () => {
+  const md = renderTurnReportsMarkdown([
+    {
+      file: 'turn|1\n.md',
+      sessionId: 'sess|a\nb',
+      turn: null,
+      skills: ['pdf|tools\n'],
+      bytes: undefined as unknown as number,
+    },
+  ])
+  assert.doesNotMatch(md, /sess\|a\nb/)
+  assert.match(md, /sess｜a b/)
+  assert.match(md, /pdf｜tools/)
+  assert.match(md, /turn｜1 \.md/)
+  assert.match(md, /\|\s*\?\s*\|/)
+})
+
+test('listTurnReports preserves turn: null instead of coercing to 0', async () => {
+  const dir = await tempDir()
+  const report = partial<Report>({
+    ...REPORT,
+    turnLoads: [{ sessionId: 'session-null-turn', turn: null, skills: ['pdf-tools'], firstAt: 1, lastAt: 2 }],
+  })
+  try {
+    const snapshots = createSnapshots({ analyzer: fakeAnalyzer(report), dir, debounceMs: 1, turnReports: true })
+    await snapshots.writeNow()
+    const rows = await listTurnReports(dir)
+    assert.equal(rows[0]?.turn, null, 'turn: null must stay null, not become 0')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('snapshot dispose sets disposed before awaiting running build', async () => {
+  const dir = await tempDir()
+  let calls = 0
+  const gate: { release: (() => void) | null } = { release: null }
+  const analyzer = {
+    async build() {
+      calls += 1
+      if (calls === 1) {
+        await new Promise<void>((resolve) => {
+          gate.release = resolve
+        })
+      }
+      return REPORT
+    },
+  }
+  try {
+    const snapshots = createSnapshots({ analyzer, dir, debounceMs: 5, enabled: true, turnReports: false })
+    snapshots.request({ sessionId: 's1', turn: 1 })
+    await new Promise((r) => setTimeout(r, 20))
+    const disposing = snapshots.dispose()
+    // Request arriving while dispose is awaiting the in-flight build must be ignored (no scheduled retry).
+    snapshots.request({ sessionId: 's2', turn: 2 })
+    gate.release?.()
+    await disposing
+    await new Promise((r) => setTimeout(r, 20))
+    assert.equal(calls, 2, 'only the in-flight build and dispose final flush run; s2 request is ignored')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
