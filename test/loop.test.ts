@@ -7,9 +7,7 @@ import {
   pickLoopTarget,
   renderLoopBatchMarkdown,
   renderLoopMarkdown,
-  LOOP_HINT_DIMENSIONS,
 } from '../src/lib/loop.ts'
-import { EDIT_DIMENSIONS } from '../src/lib/report.ts'
 import type { Report, SkillEntry } from '../src/lib/report.ts'
 import { partial } from './helpers.ts'
 import type { DeepPartial } from './helpers.ts'
@@ -17,10 +15,6 @@ import type { DeepPartial } from './helpers.ts'
 function reportWith(skills: SkillEntry[]) {
   return partial<Report>({ skills, scoring: { minSamples: 3 } })
 }
-
-test('loop hint dimensions track the shared edit dimensions', () => {
-  assert.deepEqual([...LOOP_HINT_DIMENSIONS].sort(), [...EDIT_DIMENSIONS].sort())
-})
 
 const entry = (overrides: DeepPartial<SkillEntry> = {}) =>
   partial<SkillEntry>({
@@ -203,6 +197,6 @@ test('exploration-only plan keeps priority impact instead of dropping to null', 
   const impact = impactOf(plan)
   assert.ok(impact && impact.score > 0)
   const md = renderLoopBatchMarkdown([plan as never])
-  assert.match(md, /- explore:/)
+  assert.equal((md.match(/^- explore:/gm) ?? []).length, 1, `expected exactly one "- explore:" line, got:\n${md}`)
   assert.doesNotMatch(md, /- fix: none/)
 })

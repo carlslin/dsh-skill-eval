@@ -1,9 +1,9 @@
 /** Rendering helpers: markdown for the agent-facing tool, HTML for the web dashboard. */
 
 import { localizeReport } from './advice.ts'
-import { escapeHtml as esc, escapeMdCell, escapeMdText, formatTimestamp } from './html.ts'
+import { escapeHtml as esc, escapeMdCell, escapeMdLine, escapeMdText, formatTimestamp } from './html.ts'
 import type { EditImpact, Report, SkillEntry } from './report.ts'
-import { resolveThresholds, type Stats } from './score.ts'
+import { producedOutcomeCount, resolveThresholds, type Stats } from './score.ts'
 import type { buildValidity } from './validity.ts'
 import type { Advice } from './types.ts'
 
@@ -22,14 +22,6 @@ function pct(x: number | null | undefined): string {
 }
 
 const SEV_ICON: Record<string, string> = { critical: '🛑', warning: '⚠️', info: 'ℹ️' }
-
-/** Escape free text for evidence lines without truncating long fixes. */
-function escapeAdvice(value: unknown): string {
-  return String(value ?? '')
-    .replace(/`/g, "'")
-    .replace(/\|/g, '｜')
-    .replace(/[\r\n]+/g, ' ')
-}
 
 export function renderCatalogMarkdown(report: Pick<Report, 'catalog'>): string {
   const catalog = report.catalog
@@ -105,8 +97,8 @@ export function renderMcpMarkdown(
     lines.push('### MCP fixes')
     lines.push('')
     for (const item of advice.slice(0, 6)) {
-      lines.push(`${SEV_ICON[item.severity] ?? '•'} **${escapeAdvice(item.title)}** — ${escapeAdvice(item.evidence)}`)
-      lines.push(`   ↳ fix: ${escapeAdvice(item.fix)}`)
+      lines.push(`${SEV_ICON[item.severity] ?? '•'} **${escapeMdLine(item.title)}** — ${escapeMdLine(item.evidence)}`)
+      lines.push(`   ↳ fix: ${escapeMdLine(item.fix)}`)
     }
   }
 
@@ -241,7 +233,7 @@ export function renderSummaryMarkdown(report: Report): string {
   lines.push('`*` = provisional (fewer loads than the configured minimum).')
   if (report.ranking && report.ranking.note) {
     lines.push('')
-    lines.push(`> ${escapeAdvice(report.ranking.note)}`)
+    lines.push(`> ${escapeMdLine(report.ranking.note)}`)
   }
   const impacts = report.skills.filter((s) => s.editImpact)
   if (impacts.length > 0) {
@@ -275,7 +267,7 @@ export function renderSummaryMarkdown(report: Report): string {
       )
     }
     for (const item of (report.mcpAdvice ?? []).slice(0, 4)) {
-      lines.push(`${SEV_ICON[item.severity] ?? '•'} ${escapeAdvice(item.title)} — ${escapeAdvice(item.evidence)}`)
+      lines.push(`${SEV_ICON[item.severity] ?? '•'} ${escapeMdLine(item.title)} — ${escapeMdLine(item.evidence)}`)
     }
     lines.push('')
   }
@@ -309,12 +301,12 @@ export function renderSummaryMarkdown(report: Report): string {
       }
       if (s.exploration) {
         lines.push(
-          `_exploration: ${escapeAdvice(s.exploration.reason)} → next change should target \`${escapeAdvice(s.exploration.suggestion)}\`_`,
+          `_exploration: ${escapeMdLine(s.exploration.reason)} → next change should target \`${escapeMdLine(s.exploration.suggestion)}\`_`,
         )
       }
       for (const a of s.topAdvice) {
-        lines.push(`${SEV_ICON[a.severity] ?? '•'} **${escapeAdvice(a.title)}** — ${escapeAdvice(a.evidence)}`)
-        lines.push(`   ↳ fix: ${escapeAdvice(a.fix)}`)
+        lines.push(`${SEV_ICON[a.severity] ?? '•'} **${escapeMdLine(a.title)}** — ${escapeMdLine(a.evidence)}`)
+        lines.push(`   ↳ fix: ${escapeMdLine(a.fix)}`)
       }
       lines.push('')
     }
@@ -358,12 +350,7 @@ export function renderSkillMarkdown(entry: SkillEntry): string {
     )
   }
   const outcomes = entry.stats.outcomes
-  const produced =
-    (outcomes?.deliverables ?? 0) +
-    (outcomes?.workspaceChanges ?? 0) +
-    (outcomes?.jobsSettled ?? 0) +
-    (outcomes?.tasksCompleted ?? 0) +
-    (outcomes?.workflowRuns ?? 0)
+  const produced = producedOutcomeCount(outcomes)
   if (produced > 0) {
     lines.push(
       `- outcome evidence: ${outcomes.deliverables} deliverable(s), ${outcomes.workspaceChanges} workspace change(s), ${outcomes.jobsSettled} settled job(s), ${outcomes.tasksCompleted} completed task(s)`,
@@ -453,9 +440,9 @@ export function renderSkillMarkdown(entry: SkillEntry): string {
   lines.push('')
   if (entry.advice.length === 0) lines.push('Nothing to fix from the recorded evidence.')
   for (const a of entry.advice) {
-    lines.push(`${SEV_ICON[a.severity] ?? '•'} **[${a.severity}] ${escapeAdvice(a.title)}** (${a.dimension})`)
-    lines.push(`   evidence: ${escapeAdvice(a.evidence)}`)
-    lines.push(`   fix: ${escapeAdvice(a.fix)}`)
+    lines.push(`${SEV_ICON[a.severity] ?? '•'} **[${a.severity}] ${escapeMdLine(a.title)}** (${a.dimension})`)
+    lines.push(`   evidence: ${escapeMdLine(a.evidence)}`)
+    lines.push(`   fix: ${escapeMdLine(a.fix)}`)
   }
   return lines.join('\n')
 }
@@ -583,13 +570,7 @@ function boardEvidence(stats: Stats, impact: EditImpact | null | undefined, lang
         String(stats.feedback?.negative ?? 0),
     )
   }
-  const o = stats.outcomes
-  const produced =
-    (o?.deliverables ?? 0) +
-    (o?.workspaceChanges ?? 0) +
-    (o?.jobsSettled ?? 0) +
-    (o?.tasksCompleted ?? 0) +
-    (o?.workflowRuns ?? 0)
+  const produced = producedOutcomeCount(stats.outcomes)
   if (produced > 0) parts.push((zh ? '产出 ' : 'outcomes ') + String(produced))
   if ((stats.approvals?.asked ?? 0) > 0 || (stats.approvals?.rejected ?? 0) > 0) {
     parts.push(

@@ -1520,3 +1520,43 @@ test('ensureFingerprintSeed ignores rejected edits when seeding lastEditAt', asy
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('late feedback on a stale-expired window hits retired index without full store.readAll()', async () => {
+  const { dir, store } = await tempStore()
+  const ctx = fakeCtx()
+  const realNow = Date.now
+  let clock = 1_000_000
+  Date.now = () => clock
+  const recorder = createRecorder(ctx, { windowToolCalls: 12, windowTtlMs: 60_000 }, { store })
+  let readAllCalls = 0
+  const origReadAll = store.readAll.bind(store)
+  store.readAll = async (...args) => {
+    readAllCalls += 1
+    return origReadAll(...args)
+  }
+  try {
+    ctx.emit('agent/pre-step', { agent, step: 1, turn: 1, messages: [] }, () => {})
+    toolResult(ctx, 'skill', { name: 'stale-skill' }, { isError: false })
+    sessionEvent(ctx, 'assistant/message', { messageId: 'msg-stale-1', usage: { inputTokens: 10, outputTokens: 5 } })
+    await recorder.flush()
+    readAllCalls = 0
+
+    // Advance past windowTtlMs and expire via tools/result
+    clock += 120_000
+    toolResult(ctx, 'read', { path: 'a.txt' }, { isError: false })
+    await recorder.flush()
+
+    // Late feedback arrives for the expired window
+    sessionEvent(ctx, 'feedback/message-put', { item: { messageId: 'msg-stale-1', rating: 'positive' } })
+    await recorder.flush()
+
+    assert.equal(readAllCalls, 0, 'stale-expired window must be retired in memory, not trigger store.readAll()')
+    const records = await origReadAll()
+    const matching = records.filter((r) => r.t === 'window' && r.skill === 'stale-skill')
+    assert.equal(matching.at(-1)?.feedback?.positive, 1, 'late feedback must persist onto the expired window')
+  } finally {
+    Date.now = realNow
+    await recorder.dispose()
+    await rm(dir, { recursive: true, force: true })
+  }
+})

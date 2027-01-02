@@ -18,19 +18,21 @@
  */
 import path from 'node:path'
 import z from '@deepseek-ai/schemastery'
-import { catalogDescriptionMaxLengthOf, createAnalyzer, resolveSkillLookupAttempts } from './lib/report.ts'
+import { catalogDescriptionMaxLengthOf, resolveLiveSkill } from './lib/catalog.ts'
+import { createAnalyzer } from './lib/report.ts'
 import { DEFAULT_THRESHOLDS, DEFAULT_WEIGHTS_PERCENT } from './lib/score.ts'
 import { createRecorder } from './lib/recorder.ts'
-import type { ResolveSkill } from './lib/recorder.ts'
 import { manifestUrl, packageVersion, PLUGIN_VERSION } from './lib/version.ts'
 import {
   applySettings,
+  buildSettingsPayload,
+  commitSettings,
+  effectiveWeightError,
   FIELD_ZH,
   loadSettingsSync,
   normalizeSettings,
   parseFormSettings,
   renderConfigHtml,
-  updateSettings,
   SETTINGS_FIELDS,
   SETTINGS_FILE,
 } from './lib/settings.ts'
@@ -40,39 +42,20 @@ import { createSnapshots } from './lib/snapshot.ts'
 import { resolveDataDir } from './lib/store.ts'
 import { renderHtml, resolveLang } from './lib/render.ts'
 import {
-  buildSettingsPayload,
   createOriginGate,
-  effectiveWeightError,
   normalizeBasePath,
+  parseSinceDays,
   readBody,
   readJsonBody,
+  registerWebRoutes,
   requestLang,
   statusOf,
 } from './lib/http.ts'
 import { registerSkillEvalCommand } from './lib/command.ts'
-import { REPORT_OUTPUT, REPORT_PARAMETERS, runReport, runReview } from './lib/tools.ts'
+import { REPORT_OUTPUT, REPORT_PARAMETERS, runReport, runReview, type ReportDiagnostics } from './lib/tools.ts'
 import type { Host, Json } from './lib/types.ts'
 
 export const name = 'skill-eval'
-
-/** Per-apply diagnostics surfaced by the `dev` view (the restart-skew detector). */
-const DIAGNOSTICS: {
-  routes: string[]
-  tools: string[]
-  inspectProvider: boolean
-  warnings: string[]
-  settingsFile: string | null
-  settings: Record<string, unknown>
-  settingsErrors: Array<{ key: string; message: string }>
-} = {
-  routes: [],
-  tools: [],
-  inspectProvider: false,
-  warnings: [],
-  settingsFile: null,
-  settings: {},
-  settingsErrors: [],
-}
 
 // cordis 4 resolves `inject` as an array or a name -> config map, with no
 // required/optional split. Optional services are attached with `ctx.inject(...)`
@@ -239,8 +222,8 @@ function safe(dispose: () => void): () => void {
   }
 }
 
-function log(ctx: Host, level: 'info' | 'warn', message: string): void {
-  if (DIAGNOSTICS.warnings.length < 50) DIAGNOSTICS.warnings.push(`${level}: ${message}`)
+function log(ctx: Host, diagnostics: ReportDiagnostics, level: 'info' | 'warn', message: string): void {
+  if (diagnostics.warnings.length < 50) diagnostics.warnings.push(`${level}: ${message}`)
   try {
     const logger = typeof ctx.logger === 'function' ? ctx.logger('skill-eval') : ctx.logger
     logger?.[level]?.(message)
@@ -258,44 +241,25 @@ function log(ctx: Host, level: 'info' | 'warn', message: string): void {
   }
 }
 
-function makeResolveSkill(ctx: Host): ResolveSkill {
-  return async (skillName, agent, signal) => {
-    const attempts = await resolveSkillLookupAttempts(ctx, agent, signal)
-    for (const options of attempts) {
-      try {
-        // snapshot() keeps the discovery-completeness flag list() drops; an
-        // incomplete catalog must mark the score provisional, not absent.
-        const snapshot =
-          typeof ctx.skills.snapshot === 'function'
-            ? await ctx.skills.snapshot(options)
-            : { skills: await ctx.skills.list(options), complete: true }
-        const summary = (snapshot?.skills ?? []).find((s: Host) => s.name === skillName)
-        if (!summary) continue
-        const definition = await ctx.skills.get(skillName, options)
-        return { summary, definition, catalogComplete: snapshot?.complete !== false }
-      } catch {
-        // try the next lookup shape
-      }
-    }
-    return null
-  }
-}
-
 export function apply(ctx: Host, config: PluginConfig): void {
   const cfg: PluginConfig = { ...config }
   if (cfg.enabled === false) return
 
-  // Fill the same defaults the schema would, so the settings API can report
+  // Fill the same defaults the schema would, so the settings route can report
   // effective values even when it is called from a bare config object.
   cfg.weights = { ...DEFAULT_WEIGHTS_PERCENT, ...(cfg.weights ?? {}) }
   cfg.thresholds = { ...DEFAULT_THRESHOLDS, ...(cfg.thresholds ?? {}) }
-  // Settings saved from the browser page win over the profile config; they are
-  // applied before the analyzer reads the object so a reload and a live edit
-  // behave the same way.
-  DIAGNOSTICS.routes = []
-  DIAGNOSTICS.tools = []
-  DIAGNOSTICS.warnings = []
-  DIAGNOSTICS.inspectProvider = false
+  // Per-apply diagnostics surfaced by the `dev` view (isolated across instances).
+  const diagnostics: ReportDiagnostics = {
+    routes: [],
+    tools: [],
+    inspectProvider: false,
+    warnings: [],
+    settingsFile: null,
+    settings: {},
+    settingsErrors: [],
+  }
+  const emitLog = (level: 'info' | 'warn', message: string) => log(ctx, diagnostics, level, message)
   let settingsDir: string | null = null
   // Profile `snapshots: {latest, turns, keep}` is applied first so it can be
   // declared in the host config; settings.json (flat keys or aliases) still
@@ -320,8 +284,8 @@ export function apply(ctx: Host, config: PluginConfig): void {
         if (key.startsWith('weights.')) delete normalized.values[key]
       }
     }
-    DIAGNOSTICS.settings = normalized.values
-    DIAGNOSTICS.settingsErrors = normalized.errors
+    diagnostics.settings = normalized.values
+    diagnostics.settingsErrors = normalized.errors
     return normalized
   }
   // The desktop host does not export DSH_PROFILE to its own process (only to
@@ -338,23 +302,21 @@ export function apply(ctx: Host, config: PluginConfig): void {
     cfg.dataDir = settingsDir
     const { values, errors } = refreshSettingsDiagnostics()
     applySettings(cfg, values)
-    DIAGNOSTICS.settingsFile = settingsDir ? path.join(settingsDir, SETTINGS_FILE) : null
+    diagnostics.settingsFile = settingsDir ? path.join(settingsDir, SETTINGS_FILE) : null
     if (errors.length > 0)
-      log(
-        ctx,
+      emitLog(
         'warn',
         `skill-eval ignored ${errors.length} invalid saved setting(s): ${errors.map((item) => item.key).join(', ')}`,
       )
     const initialLegacy = detectLegacyProfileDataSync(settingsDir)
     if (initialLegacy) {
-      log(
-        ctx,
+      emitLog(
         'warn',
         `legacy telemetry found in ${initialLegacy.fromDir}; run "${initialLegacy.command}" or "/skill-eval migrate" to import into ${initialLegacy.toDir}`,
       )
     }
   } catch (error) {
-    log(ctx, 'warn', `skill-eval settings load failed: ${error instanceof Error ? error.message : String(error)}`)
+    emitLog('warn', `skill-eval settings load failed: ${error instanceof Error ? error.message : String(error)}`)
   }
 
   if (cfg.pruneMinLoads === undefined) cfg.pruneMinLoads = 12
@@ -416,13 +378,12 @@ export function apply(ctx: Host, config: PluginConfig): void {
     'skill-eval: analyzer',
   )
   analyzer.store.onError = (message) => {
-    DIAGNOSTICS.warnings.push(`store write failed: ${message}`)
-    log(ctx, 'warn', `skill-eval store write failed: ${message}`)
+    emitLog('warn', `store write failed: ${message}`)
   }
 
   const recorder = createRecorder(ctx, cfg, {
     store: analyzer.store,
-    resolveSkill: makeResolveSkill(ctx),
+    resolveSkill: (skillName, agent, signal) => resolveLiveSkill(ctx, skillName, agent, signal),
     catalogDescriptionMaxLength: () => catalogDescriptionMaxLengthOf(ctx),
   })
 
@@ -446,7 +407,7 @@ export function apply(ctx: Host, config: PluginConfig): void {
   const snapshots = createSnapshots({
     analyzer: scopedAnalyzer,
     dir: cfg.reportDir ? String(cfg.reportDir) : path.join(analyzer.store.dir, 'reports'),
-    log: (message) => log(ctx, 'warn', message),
+    log: (message) => emitLog('warn', message),
     enabled: () => cfg.reportOnTurnEnd !== false,
     turnReports: () => cfg.turnReports !== false,
     turnReportsKeep: () => cfg.turnReportsKeep ?? 50,
@@ -481,13 +442,13 @@ export function apply(ctx: Host, config: PluginConfig): void {
   const reportDeps = () => ({
     manifestUrl,
     moduleVersion: PLUGIN_VERSION,
-    diagnostics: DIAGNOSTICS,
+    diagnostics,
   })
 
   if (cfg.registerTool !== false) {
     ctx.effect(() => {
       const disposers: Array<() => void> = []
-      DIAGNOSTICS.tools.push('skill_eval_report')
+      diagnostics.tools.push('skill_eval_report')
       disposers.push(
         ctx.tools.register({
           name: 'skill_eval_report',
@@ -516,7 +477,7 @@ export function apply(ctx: Host, config: PluginConfig): void {
 
   if (cfg.registerReviewTool !== false) {
     ctx.effect(() => {
-      DIAGNOSTICS.tools.push('skill_eval_review')
+      diagnostics.tools.push('skill_eval_review')
       const dispose = ctx.tools.register({
         name: 'skill_eval_review',
         description:
@@ -561,7 +522,7 @@ export function apply(ctx: Host, config: PluginConfig): void {
         settingsKeys: SETTINGS_FIELDS.map((field) => field.key),
         manifestUrl,
         moduleVersion: PLUGIN_VERSION,
-        diagnostics: DIAGNOSTICS,
+        diagnostics,
         onMigrated: () => {
           const { values } = refreshSettingsDiagnostics()
           applySettings(cfg, values)
@@ -573,7 +534,7 @@ export function apply(ctx: Host, config: PluginConfig): void {
   }
 
   if (cfg.webDashboard !== false) {
-    const base = normalizeBasePath(cfg.dashboardPath, '/skill-eval', (message) => log(ctx, 'warn', message))
+    const base = normalizeBasePath(cfg.dashboardPath, '/skill-eval', (message) => emitLog('warn', message))
     // The client bundle ships a fixed route contract: data/settings stay under
     // /skill-eval even when the *pages* move, otherwise a custom dashboardPath
     // silently breaks the panel and the native config form. Both canonical and
@@ -600,11 +561,11 @@ export function apply(ctx: Host, config: PluginConfig): void {
         moduleVersion: PLUGIN_VERSION ?? null,
         diskVersion,
         skew: Boolean(PLUGIN_VERSION && diskVersion && PLUGIN_VERSION !== diskVersion),
-        routes: DIAGNOSTICS.routes.length,
-        tools: DIAGNOSTICS.tools.length,
-        inspectProvider: Boolean(DIAGNOSTICS.inspectProvider),
-        settingsFile: DIAGNOSTICS.settingsFile ?? null,
-        warnings: DIAGNOSTICS.warnings.length,
+        routes: diagnostics.routes.length,
+        tools: diagnostics.tools.length,
+        inspectProvider: Boolean(diagnostics.inspectProvider),
+        settingsFile: diagnostics.settingsFile ?? null,
+        warnings: diagnostics.warnings.length,
         legacyMigration: detectLegacyProfileDataSync(settingsDir),
       }
     }
@@ -615,19 +576,7 @@ export function apply(ctx: Host, config: PluginConfig): void {
         res.end('cross-site report read rejected')
         return
       }
-      let sinceMs: number | undefined
-      try {
-        const rawUrl = typeof req?.url === 'string' ? req.url : ''
-        const qIndex = rawUrl.indexOf('?')
-        if (qIndex !== -1) {
-          const days = Number(new URLSearchParams(rawUrl.slice(qIndex + 1)).get('sinceDays'))
-          if (Number.isFinite(days) && days > 0 && days <= 3650) {
-            sinceMs = Date.now() - days * 86_400_000
-          }
-        }
-      } catch {
-        // ignore malformed query strings
-      }
+      const sinceMs = parseSinceDays(req)
       const report = await scopedAnalyzer.build(sinceMs !== undefined ? { sinceMs } : {})
       res.writeHead(200, {
         'content-type': 'application/json; charset=utf-8',
@@ -648,43 +597,21 @@ export function apply(ctx: Host, config: PluginConfig): void {
           res.end('cross-site board read rejected')
           return
         }
-        let sinceMs: number | undefined
-        try {
-          const rawUrl = typeof req?.url === 'string' ? req.url : ''
-          const qIndex = rawUrl.indexOf('?')
-          if (qIndex !== -1) {
-            const days = Number(new URLSearchParams(rawUrl.slice(qIndex + 1)).get('sinceDays'))
-            if (Number.isFinite(days) && days > 0 && days <= 3650) {
-              sinceMs = Date.now() - days * 86_400_000
-            }
-          }
-        } catch {
-          // ignore malformed query strings
-        }
+        const sinceMs = parseSinceDays(req)
         const report = await scopedAnalyzer.build(sinceMs !== undefined ? { sinceMs } : {})
         const lang = resolveLang(req.headers?.['accept-language'], requestLang(req))
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
         res.end(renderHtml(report, { base: pageBase, lang }))
       } catch (error) {
-        log(ctx, 'warn', `dashboard failed: ${error instanceof Error ? error.message : String(error)}`)
+        emitLog('warn', `dashboard failed: ${error instanceof Error ? error.message : String(error)}`)
         res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' })
         res.end('skill-eval dashboard failed')
       }
     }
 
-    let settingsWriteQueue: Promise<void> = Promise.resolve()
-    const runSettingsWrite = async <T>(fn: () => Promise<T>): Promise<T> => {
-      const previous = settingsWriteQueue
-      let release!: () => void
-      settingsWriteQueue = new Promise<void>((resolve) => {
-        release = resolve
-      })
-      await previous
-      try {
-        return await fn()
-      } finally {
-        release()
-      }
+    const onSettingsApplied = () => {
+      analyzer.invalidate()
+      refreshSettingsDiagnostics()
     }
 
     const handleConfig = async (req: Host, res: Host, url: URL, pageBase = base) => {
@@ -705,16 +632,11 @@ export function apply(ctx: Host, config: PluginConfig): void {
           }
           const body = await readBody(req)
           const submitted = parseFormSettings(body)
-          const result = await runSettingsWrite(async () => {
-            const { values, errors } = normalizeSettings(submitted, cfg)
-            const weightError = effectiveWeightError(values, (cfg.weights ?? {}) as Record<string, unknown>)
-            if (weightError && !errors.some((item) => item.key === 'weights.total')) errors.push(weightError)
-            if (errors.length > 0) return { saved: false as const, errors }
-            if (settingsDir) await updateSettings(settingsDir, values)
-            applySettings(cfg, values)
-            analyzer.invalidate()
-            refreshSettingsDiagnostics()
-            return { saved: true as const, errors: [] }
+          const result = await commitSettings({
+            settingsDir,
+            input: submitted,
+            config: cfg as Record<string, unknown>,
+            onApplied: onSettingsApplied,
           })
           if (!result.saved) {
             send(400, renderConfigHtml({ config: cfg, base: pageBase, errors: result.errors, lang }))
@@ -739,7 +661,7 @@ export function apply(ctx: Host, config: PluginConfig): void {
       }
     }
 
-    // The JSON API is its own exact route so the popup keeps working even when
+    // The JSON route is its own exact path so the popup keeps working even when
     // the page route below cannot be reclaimed after a reload (the host keeps
     // routes registered by a previous instance). The versioned alias is new on
     // every release, so even a hot reload that cannot reclaim `dataPath` gets a
@@ -761,16 +683,11 @@ export function apply(ctx: Host, config: PluginConfig): void {
             return
           }
           const body = await readJsonBody(req)
-          const result = await runSettingsWrite(async () => {
-            const { values, errors } = normalizeSettings(body, cfg)
-            const weightError = effectiveWeightError(values, (cfg.weights ?? {}) as Record<string, unknown>)
-            if (weightError && !errors.some((item) => item.key === 'weights.total')) errors.push(weightError)
-            if (errors.length > 0) return { saved: false as const, errors }
-            if (settingsDir) await updateSettings(settingsDir, values)
-            applySettings(cfg, values)
-            analyzer.invalidate()
-            refreshSettingsDiagnostics()
-            return { saved: true as const, errors: [] }
+          const result = await commitSettings({
+            settingsDir,
+            input: body,
+            config: cfg as Record<string, unknown>,
+            onApplied: onSettingsApplied,
           })
           if (!result.saved) {
             send(400, { saved: false, errors: result.errors, values: settingsPayload().values })
@@ -789,78 +706,14 @@ export function apply(ctx: Host, config: PluginConfig): void {
       }
     }
 
-    // The JSON API is registered under the canonical base (the client bundle
-    // fetches it there) and mirrored under a custom dashboardPath so a moved
-    // board keeps working when the canonical route is owned by an older
-    // generation. The prefix handler below also answers `/data` + `/settings`
-    // suffixes under the custom base.
     const mirror = (p: string) =>
       base !== clientBase ? [`${base}${p}`, ...(PLUGIN_VERSION ? [`${base}${p}/${PLUGIN_VERSION}`] : [])] : []
     const dataPaths = [...(PLUGIN_VERSION ? [`${dataPath}/${PLUGIN_VERSION}`] : []), dataPath, ...mirror('/data')]
-
-    // Settings API: the native plugin-config page renders this instead of the
-    // standalone HTML form. Versioned alias for the same hot-reload reason.
     const settingsPaths = [
       ...(PLUGIN_VERSION ? [`${clientBase}/settings/${PLUGIN_VERSION}`] : []),
       `${clientBase}/settings`,
       ...mirror('/settings'),
     ]
-    for (const routePath of settingsPaths)
-      ctx.inject(['webServer'], (c: Host) => {
-        c.effect(() => {
-          let dispose: () => void
-          try {
-            dispose = c.webServer.register({ kind: 'exact', path: routePath, handler: handleSettingsApi })
-            DIAGNOSTICS.routes.push(routePath)
-          } catch (error) {
-            log(
-              ctx,
-              'warn',
-              `settings route ${routePath} not registered: ${error instanceof Error ? error.message : String(error)}`,
-            )
-            return () => {}
-          }
-          return safe(dispose)
-        }, 'skill-eval: settings route')
-      })
-    for (const routePath of dataPaths)
-      ctx.inject(['webServer'], (c: Host) => {
-        c.effect(() => {
-          let dispose: () => void
-          try {
-            dispose = c.webServer.register({
-              kind: 'exact',
-              path: routePath,
-              async handler(req: Host, res: Host) {
-                try {
-                  await writeReport(req, res)
-                } catch (error) {
-                  log(ctx, 'warn', `data failed: ${error instanceof Error ? error.message : String(error)}`)
-                  res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' })
-                  res.end('skill-eval data failed')
-                }
-              },
-            })
-            DIAGNOSTICS.routes.push(routePath)
-          } catch (error) {
-            log(
-              ctx,
-              'warn',
-              `data route ${routePath} not registered: ${error instanceof Error ? error.message : String(error)}`,
-            )
-            return () => {}
-          }
-          return safe(dispose)
-        }, 'skill-eval: data route')
-      })
-
-    // Exact routes are matched before any prefix route, so registering the page
-    // and the settings page exactly keeps them working even when a previous
-    // generation still owns the `${base}` prefix (routes cannot be reclaimed).
-    // Exact page routes cannot be reclaimed once an older generation owns them
-    // (hot reload replaces the plugin but the host keeps the old route). The
-    // versioned alias is therefore the reliable URL for the current generation,
-    // and the canonical paths stay as best-effort for a clean start.
     const boardVersion = PLUGIN_VERSION || null
     const versionedBase = boardVersion ? `${base}/board/${boardVersion}` : null
     const configAt = (pageBase: string) => async (req: Host, res: Host) => {
@@ -873,103 +726,85 @@ export function apply(ctx: Host, config: PluginConfig): void {
       }
       await handleConfig(req, res, url, pageBase)
     }
-    // Each route renders links/actions against its OWN base: the versioned page
-    // must post to the versioned config route, otherwise a hot reload sends the
-    // save back to a route the previous generation still owns.
-    const pageRoutes = [
-      { path: base, handler: servePageAt(base) },
-      { path: `${base}/config`, handler: configAt(base) },
-      ...(versionedBase
-        ? [
-            { path: versionedBase, handler: servePageAt(versionedBase) },
-            { path: `${versionedBase}/config`, handler: configAt(versionedBase) },
-          ]
-        : []),
-    ]
-    for (const pageRoute of pageRoutes)
-      ctx.inject(['webServer'], (c: Host) => {
-        c.effect(() => {
-          let dispose: () => void
-          try {
-            dispose = c.webServer.register({ kind: 'exact', path: pageRoute.path, handler: pageRoute.handler })
-            DIAGNOSTICS.routes.push(pageRoute.path)
-          } catch (error) {
-            log(
-              ctx,
-              'warn',
-              `page route ${pageRoute.path} not registered: ${error instanceof Error ? error.message : String(error)}`,
-            )
-            return () => {}
-          }
-          return safe(dispose)
-        }, 'skill-eval: page route')
-      })
 
-    ctx.inject(['webServer'], (c: Host) => {
-      c.effect(() => {
-        let dispose: () => void
-        try {
-          dispose = c.webServer.register({
-            kind: 'prefix',
-            path: base,
-            async handler(req: Host, res: Host) {
-              let origin = 'http://localhost'
-              try {
-                origin = c.webServer.getOrigin()
-              } catch {
-                // keep the fallback origin
+    registerWebRoutes(
+      ctx,
+      [
+        ...settingsPaths.map((routePath) => ({
+          kind: 'exact' as const,
+          path: routePath,
+          label: 'settings route',
+          handler: (req: Host, res: Host) => handleSettingsApi(req, res),
+        })),
+        ...dataPaths.map((routePath) => ({
+          kind: 'exact' as const,
+          path: routePath,
+          label: 'data route',
+          handler: async (req: Host, res: Host) => {
+            try {
+              await writeReport(req, res)
+            } catch (error) {
+              emitLog('warn', `data failed: ${error instanceof Error ? error.message : String(error)}`)
+              res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' })
+              res.end('skill-eval data failed')
+            }
+          },
+        })),
+        { kind: 'exact', path: base, label: 'page route', handler: servePageAt(base) },
+        { kind: 'exact', path: `${base}/config`, label: 'page route', handler: configAt(base) },
+        ...(versionedBase
+          ? [
+              { kind: 'exact' as const, path: versionedBase, label: 'page route', handler: servePageAt(versionedBase) },
+              {
+                kind: 'exact' as const,
+                path: `${versionedBase}/config`,
+                label: 'page route',
+                handler: configAt(versionedBase),
+              },
+            ]
+          : []),
+        {
+          kind: 'prefix',
+          path: base,
+          label: 'dashboard route',
+          handler: async (req: Host, res: Host, webServer: Host) => {
+            let origin = 'http://localhost'
+            try {
+              origin = webServer.getOrigin()
+            } catch {
+              // keep the fallback origin
+            }
+            const url = new URL(req.url ?? base, origin)
+            try {
+              if (url.pathname.replace(/\/$/, '').endsWith('/data')) {
+                await writeReport(req, res)
+                return
               }
-              const url = new URL(req.url ?? base, origin)
-              try {
-                if (url.pathname.replace(/\/$/, '').endsWith('/data')) {
-                  await writeReport(req, res)
-                  return
-                }
-                if (url.pathname.replace(/\/$/, '').endsWith('/config')) {
-                  await handleConfig(req, res, url)
-                  return
-                }
-                if (!trustedRead(req)) {
-                  res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' })
-                  res.end('cross-site board read rejected')
-                  return
-                }
-                let sinceMs: number | undefined
-                try {
-                  const rawUrl = typeof req?.url === 'string' ? req.url : ''
-                  const qIndex = rawUrl.indexOf('?')
-                  if (qIndex !== -1) {
-                    const days = Number(new URLSearchParams(rawUrl.slice(qIndex + 1)).get('sinceDays'))
-                    if (Number.isFinite(days) && days > 0 && days <= 3650) {
-                      sinceMs = Date.now() - days * 86_400_000
-                    }
-                  }
-                } catch {
-                  // ignore malformed query strings
-                }
-                const report = await scopedAnalyzer.build(sinceMs !== undefined ? { sinceMs } : {})
-                const lang = resolveLang(req.headers?.['accept-language'], url.searchParams.get('lang'))
-                res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
-                res.end(renderHtml(report, { base, lang }))
-              } catch (error) {
-                log(ctx, 'warn', `dashboard failed: ${error instanceof Error ? error.message : String(error)}`)
-                res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' })
-                res.end('skill-eval dashboard failed')
+              if (url.pathname.replace(/\/$/, '').endsWith('/config')) {
+                await handleConfig(req, res, url)
+                return
               }
-            },
-          })
-          DIAGNOSTICS.routes.push(base)
-        } catch (error) {
-          log(
-            ctx,
-            'warn',
-            `dashboard route ${base} not registered: ${error instanceof Error ? error.message : String(error)}`,
-          )
-          return () => {}
-        }
-        return safe(dispose)
-      }, 'skill-eval: dashboard')
-    })
+              if (!trustedRead(req)) {
+                res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' })
+                res.end('cross-site board read rejected')
+                return
+              }
+              const sinceMs = parseSinceDays(req)
+              const report = await scopedAnalyzer.build(sinceMs !== undefined ? { sinceMs } : {})
+              const lang = resolveLang(req.headers?.['accept-language'], url.searchParams.get('lang'))
+              res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+              res.end(renderHtml(report, { base, lang }))
+            } catch (error) {
+              emitLog('warn', `dashboard failed: ${error instanceof Error ? error.message : String(error)}`)
+              res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' })
+              res.end('skill-eval dashboard failed')
+            }
+          },
+        },
+      ],
+      (routePath) => diagnostics.routes.push(routePath),
+      (message) => emitLog('warn', message),
+    )
   }
 
   // Developer-mode surface: the eval data registers next to the harness's own
@@ -979,11 +814,11 @@ export function apply(ctx: Host, config: PluginConfig): void {
       c.effect(() => {
         try {
           const dispose = c.cordisInspect.register(createInspectProvider(scopedAnalyzer))
-          DIAGNOSTICS.inspectProvider = true
-          log(ctx, 'info', 'inspect provider "skill-eval" registered')
+          diagnostics.inspectProvider = true
+          emitLog('info', 'inspect provider "skill-eval" registered')
           return dispose
         } catch (error) {
-          log(ctx, 'warn', `inspect provider not registered: ${error instanceof Error ? error.message : String(error)}`)
+          emitLog('warn', `inspect provider not registered: ${error instanceof Error ? error.message : String(error)}`)
           return () => {}
         }
       }, 'skill-eval: inspect provider')
@@ -1004,5 +839,5 @@ export function apply(ctx: Host, config: PluginConfig): void {
     }, 'skill-eval: prompt section')
   })
 
-  log(ctx, 'info', `skill-eval: recording enabled, data dir ${analyzer.store.dir}`)
+  emitLog('info', `skill-eval: recording enabled, data dir ${analyzer.store.dir}`)
 }

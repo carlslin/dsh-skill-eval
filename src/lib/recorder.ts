@@ -1,10 +1,8 @@
-import { stat as statFile } from 'node:fs/promises'
-import path from 'node:path'
-import { checkReferences } from './integrity.ts'
+import { resolveReferenceIntegrity } from './catalog.ts'
 import { hashHex } from './random.ts'
 import { isCorrection, staticProfile } from './score.ts'
 import type { SkillSummary } from './score.ts'
-import type { EventStore } from './store.ts'
+import { sanitizeFeedback, windowIdFor, type EventStore } from './store.ts'
 import type {
   Host,
   McpBucket,
@@ -431,6 +429,21 @@ export function createRecorder(
     })
   }
 
+  function expireStaleWindows(state: SessionState): boolean {
+    if (state.windows.length === 0) return false
+    const now = nowMs()
+    const ttl = ttlMs()
+    const expired = state.windows.filter((w) => now - w.lastActivityAt > ttl)
+    if (expired.length > 0) {
+      state.windows = state.windows.filter((w) => now - w.lastActivityAt <= ttl)
+      for (const w of expired) {
+        persist(w, 'stale')
+        retire(w, 'stale')
+      }
+    }
+    return state.windows.length > 0
+  }
+
   function closeWindows(state: SessionState | undefined, reason: string, except?: LiveWindow): void {
     if (!state || state.windows.length === 0) return
     const closing = state.windows.filter((w) => w !== except)
@@ -466,7 +479,7 @@ export function createRecorder(
     }
     const meta = metaFor(sessionId)
     state.windows.push({
-      windowId: explicitWindowId ?? `${sessionId}:${callId}`,
+      windowId: explicitWindowId ?? windowIdFor(sessionId, callId, 'tool'),
       sessionId,
       skill,
       toolCalls: 0,
@@ -610,35 +623,6 @@ export function createRecorder(
     return out
   }
 
-  function storedFeedbackAggregate(value: unknown): WindowFeedback | null {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return null
-    const raw = value as Record<string, unknown>
-    const count = (entry: unknown) => {
-      const n = Number(entry)
-      return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0
-    }
-    const categories: Record<string, number> = Object.create(null)
-    if (raw.categories && typeof raw.categories === 'object' && !Array.isArray(raw.categories)) {
-      for (const [key, entry] of Object.entries(raw.categories as Record<string, unknown>)) {
-        const n = count(entry)
-        if (n > 0) {
-          const clean = key.slice(0, 40)
-          categories[clean] = (categories[clean] ?? 0) + n
-        }
-      }
-    }
-    const notes = Array.isArray(raw.notes)
-      ? raw.notes
-          .filter((note): note is string => typeof note === 'string')
-          .slice(0, 4)
-          .map((note) => note.slice(0, 300))
-      : []
-    const positive = count(raw.positive)
-    const negative = count(raw.negative)
-    if (positive + negative === 0 && notes.length === 0 && Object.keys(categories).length === 0) return null
-    return { positive, negative, categories, notes }
-  }
-
   function feedbackFromStoredItems(
     messageIds: readonly string[],
     items: Record<string, StoredFeedbackItem>,
@@ -657,6 +641,29 @@ export function createRecorder(
 
   function refreshFeedback(w: LiveWindow): void {
     w.feedback = mergeFeedback(feedbackFor(w.sessionId, w.messageIds), w.sessionFeedback)
+  }
+
+  function applyMessageFeedbackChange(
+    sessionId: string,
+    windows: readonly LiveWindow[],
+    messageId: string,
+    deleted: boolean,
+  ): void {
+    let known = false
+    for (const w of windows) {
+      if (!w.messageIds.includes(messageId)) continue
+      refreshFeedback(w)
+      persist(w, w.lastPersistReason ?? 'feedback')
+      known = true
+    }
+    for (const entry of retired.values()) {
+      if (entry.window.sessionId !== sessionId) continue
+      if (!entry.window.messageIds.includes(messageId)) continue
+      refreshFeedback(entry.window)
+      persist(entry.window, entry.reason)
+      known = true
+    }
+    if (!known) void repairPersistedFeedback(sessionId, messageId, deleted)
   }
 
   /**
@@ -689,9 +696,9 @@ export function createRecorder(
             (id): id is string => typeof id === 'string',
           )
           if (!ids.includes(messageId)) continue
-          const existingAggregate = storedFeedbackAggregate(target.feedback)
+          const existingAggregate = sanitizeFeedback(target.feedback)
           const storedItems = storedFeedbackItems(target.feedbackItems)
-          const existingSession = storedFeedbackAggregate(target.feedbackSession)
+          const existingSession = sanitizeFeedback(target.feedbackSession)
           if (storedItems === null && existingSession === null) {
             // Legacy window without per-message breakdown or feedbackSession.
             const singleMessage = ids.length === 1 && ids[0] === messageId
@@ -803,21 +810,7 @@ export function createRecorder(
           : undefined)
       // Reference integrity needs the filesystem view, so it is resolved here,
       // while the skill directory is still known, and handed to the pure profile.
-      let integrity = null
-      try {
-        const baseDir =
-          (summary &&
-            typeof summary.resourceBase === 'object' &&
-            summary.resourceBase &&
-            summary.resourceBase.kind === 'directory' &&
-            summary.resourceBase.path) ||
-          (summary && typeof summary.path === 'string' ? path.dirname(summary.path) : null)
-        if (baseDir && definition) {
-          integrity = await checkReferences({ baseDir, content: definition.content, stat: statFile })
-        }
-      } catch {
-        integrity = null
-      }
+      const integrity = await resolveReferenceIntegrity(summary, definition)
       const liveMaxLength =
         typeof catalogDescriptionMaxLength === 'function'
           ? catalogDescriptionMaxLength()
@@ -956,7 +949,7 @@ export function createRecorder(
       const state = stateFor(sessionId)
       // Namespaced so a user-typed invocation id can never collide with a tool
       // callId and cross-contaminate another skill's window in foldSamples.
-      const windowId = `inv:${sessionId}:${id}`
+      const windowId = windowIdFor(sessionId, id, 'invocation')
       const loadedAt = nowMs()
       void store.append({
         t: 'skill',
@@ -1111,15 +1104,7 @@ export function createRecorder(
         // keep an idle sibling alive forever, nor misattribute later work.
         // No early return: a first skill load arrives with zero open windows
         // and must still be recorded below.
-        if (state.windows.length > 0) {
-          const now = nowMs()
-          const ttl = ttlMs()
-          const expired = state.windows.filter((w) => now - w.lastActivityAt > ttl)
-          if (expired.length > 0) {
-            state.windows = state.windows.filter((w) => now - w.lastActivityAt <= ttl)
-            for (const w of expired) persist(w, 'stale')
-          }
-        }
+        expireStaleWindows(state)
 
         if (exec.name === 'skill') {
           const skill = skillNameOf(exec.arguments)
@@ -1127,7 +1112,7 @@ export function createRecorder(
           starts.delete(exec.callId)
           if (!skill) return
           const ok = result?.isError !== true
-          const windowId = `${sessionId}:${exec.callId}`
+          const windowId = windowIdFor(sessionId, exec.callId, 'tool')
           const loadedAt = nowMs()
           void store.append({
             t: 'skill',
@@ -1239,15 +1224,7 @@ export function createRecorder(
         const sessionId = payload?.agent ? String(payload.agent.id) : null
         if (!sessionId) return
         const state = sessions.get(sessionId)
-        if (!state || state.windows.length === 0) return
-        const now = nowMs()
-        const ttl = ttlMs()
-        const expired = state.windows.filter((w) => now - w.lastActivityAt > ttl)
-        if (expired.length > 0) {
-          state.windows = state.windows.filter((w) => now - w.lastActivityAt <= ttl)
-          for (const w of expired) persist(w, 'stale')
-          if (state.windows.length === 0) return
-        }
+        if (!state || !expireStaleWindows(state)) return
         const text = messageText(payload.message).trim()
         if (text.length > 0 && isCorrection(text)) {
           for (const w of state.windows) w.corrections.push(text)
@@ -1381,42 +1358,14 @@ export function createRecorder(
               category: typeof item.category === 'string' ? item.category.slice(0, 40) : null,
               note: typeof item.note === 'string' && item.note.trim().length > 0 ? item.note.slice(0, 300) : null,
             })
-            let known = false
-            for (const w of windows) {
-              if (!w.messageIds.includes(messageId)) continue
-              refreshFeedback(w)
-              persist(w, w.lastPersistReason ?? 'feedback')
-              known = true
-            }
-            for (const entry of retired.values()) {
-              if (entry.window.sessionId !== sessionId) continue
-              if (!entry.window.messageIds.includes(messageId)) continue
-              refreshFeedback(entry.window)
-              persist(entry.window, entry.reason)
-              known = true
-            }
-            if (!known) void repairPersistedFeedback(sessionId, messageId, false)
+            applyMessageFeedbackChange(sessionId, windows, messageId, false)
             break
           }
           case 'feedback/message-delete': {
             const messageId = typeof data.messageId === 'string' ? data.messageId : null
             if (!messageId) break
             feedbackByMessage.delete(`${sessionId}|${messageId}`)
-            let known = false
-            for (const w of windows) {
-              if (!w.messageIds.includes(messageId)) continue
-              refreshFeedback(w)
-              persist(w, w.lastPersistReason ?? 'feedback')
-              known = true
-            }
-            for (const entry of retired.values()) {
-              if (entry.window.sessionId !== sessionId) continue
-              if (!entry.window.messageIds.includes(messageId)) continue
-              refreshFeedback(entry.window)
-              persist(entry.window, entry.reason)
-              known = true
-            }
-            if (!known) void repairPersistedFeedback(sessionId, messageId, true)
+            applyMessageFeedbackChange(sessionId, windows, messageId, true)
             break
           }
           case 'feedback/record': {

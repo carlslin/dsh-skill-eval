@@ -12,7 +12,9 @@ function exportCsvFromReport(data: ReportData | null): void {
   const headers = ['skill', 'total', 'grade', 'static', 'reliability', 'effectiveness', 'efficiency', 'loads', 'closed']
   const escapeCell = (value: unknown) => {
     if (value === null || value === undefined) return ''
-    const text = String(value)
+    let text = String(value)
+    // Neutralise spreadsheet formula injection for text cells (mirrors src/lib/export.ts).
+    if (typeof value === 'string' && (/^[\t\r\n]/.test(text) || /^[ \t\r\n]*[=+\-@]/.test(text))) text = "'" + text
     return /[",\n\r]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text
   }
   const rows = data.skills.map((skill) => {
@@ -158,9 +160,6 @@ function ValidityDetails(props: { data: ReportData | null; t: Texts; lang: strin
 function BoardPanel() {
   const state = useStore()
   const { lang, t } = useLang()
-  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const copyJsonTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const mounted = useRef(true)
   const [configOpen, setConfigOpen] = useState(false)
   const configOpenerRef = useRef<Element | null>(null)
   const configDialogRef = useRef<HTMLDivElement | null>(null)
@@ -169,9 +168,6 @@ function BoardPanel() {
     ensureReport()
     return () => {
       releaseReport()
-      mounted.current = false
-      if (copyTimer.current) clearTimeout(copyTimer.current)
-      if (copyJsonTimer.current) clearTimeout(copyJsonTimer.current)
     }
   }, [])
   // Escape closes the in-panel settings dialog; the web config page stays as a
@@ -195,8 +191,11 @@ function BoardPanel() {
   }, [configOpen])
   const data = state.data
   const skills = (data && data.skills) || []
-  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
-  const [copyJsonState, setCopyJsonState] = useState<'idle' | 'copied' | 'failed'>('idle')
+  const { state: copyState, copy } = useCopyFeedback(() => (data ? buildMarkdown(data, lang) : null), 1600)
+  const { state: copyJsonState, copy: copyJson } = useCopyFeedback(
+    () => (data ? JSON.stringify(data, null, 2) : null),
+    1600,
+  )
   const query = state.query || ''
   const onlyActionable = state.onlyActionable === true
   const hideProvisional = state.hideProvisional === true
@@ -206,63 +205,12 @@ function BoardPanel() {
   const chartsCollapsed = state.chartsCollapsed === true
   const showModelMatrix = state.showModelMatrix === true
   const showUnusedCatalog = state.showUnusedCatalog === true
-  const copy = async () => {
-    // Before the first load there is nothing to hand over; copying empty text
-    // and reporting success is worse than a disabled button.
-    if (!data) return
-    const ok = await copyText(buildMarkdown(data, lang))
-    if (!mounted.current) return
-    setCopyState(ok ? 'copied' : 'failed')
-    if (copyTimer.current) clearTimeout(copyTimer.current)
-    copyTimer.current = setTimeout(() => setCopyState('idle'), 1600)
-  }
-  const copyJson = async () => {
-    if (!data) return
-    const ok = await copyText(JSON.stringify(data, null, 2))
-    if (!mounted.current) return
-    setCopyJsonState(ok ? 'copied' : 'failed')
-    if (copyJsonTimer.current) clearTimeout(copyJsonTimer.current)
-    copyJsonTimer.current = setTimeout(() => setCopyJsonState('idle'), 1600)
-  }
   const setRange = (next: TimeRange) => {
     if (next === timeRange) return
     store.set((current) => ({ ...current, timeRange: next }))
     load()
   }
-  // The dialog declares aria-modal, so Tab / Shift+Tab must not walk into the board behind it.
-  const trapFocus = (event: import('react').KeyboardEvent<HTMLElement>) => {
-    if (event.key !== 'Tab') return
-    const root = event.currentTarget
-    const focusable = [...root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)].filter(
-      (node) =>
-        node.tabIndex >= 0 &&
-        !(node as HTMLButtonElement).disabled &&
-        !node.hidden &&
-        !node.closest('[hidden]') &&
-        (typeof getComputedStyle !== 'function' ||
-          (getComputedStyle(node).display !== 'none' && getComputedStyle(node).visibility !== 'hidden')),
-    )
-    if (focusable.length === 0) {
-      event.preventDefault()
-      root.focus()
-      return
-    }
-    const first = focusable[0]
-    const last = focusable[focusable.length - 1]
-    const active = document.activeElement
-    if (!root.contains(active) || active === root) {
-      event.preventDefault()
-      ;(event.shiftKey ? last : first).focus()
-      return
-    }
-    if (event.shiftKey && active === first) {
-      event.preventDefault()
-      last.focus()
-    } else if (!event.shiftKey && active === last) {
-      event.preventDefault()
-      first.focus()
-    }
-  }
+  const trapFocus = (event: import('react').KeyboardEvent<HTMLElement>) => trapDialogFocus(event, event.currentTarget)
   const actionable = (data && data.validity && data.validity.coverage && data.validity.coverage.actionable) || 0
   const hasFix = (entry: SkillData) =>
     (entry.advice || []).some((item) => item.severity === 'critical' || item.severity === 'warning')
@@ -309,7 +257,7 @@ function BoardPanel() {
   return h(
     'div',
     { className: 'sev-panel' },
-    h('style', { key: 'sev-panel-style' }, STYLES + '\n' + PANEL_STYLES.join('\n')),
+    h('style', { key: 'sev-panel-style' }, STYLES),
     h(
       'div',
       { className: 'sev-panel-inner' },
@@ -398,37 +346,13 @@ function BoardPanel() {
           ),
         ),
       ),
-      h(
-        'div',
-        { className: 'sev-tabs', role: 'tablist' },
-        (['skills', 'steps', 'runs', 'mcp', 'dev'] as ReportView[]).map((view) =>
-          h(
-            'button',
-            {
-              key: view,
-              type: 'button',
-              role: 'tab',
-              id: 'sev-board-tab-' + view,
-              'aria-controls': 'sev-board-view',
-              'aria-selected': state.view === view,
-              tabIndex: state.view === view ? 0 : -1,
-              className: 'sev-tab' + (state.view === view ? ' sev-tab--on' : ''),
-              onClick: () => setView(view),
-              onKeyDown: (event: import('react').KeyboardEvent) => {
-                if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return
-                event.preventDefault()
-                const views: ReportView[] = ['skills', 'steps', 'runs', 'mcp', 'dev']
-                const index = views.indexOf(view)
-                const next = views[(index + (event.key === 'ArrowRight' ? 1 : views.length - 1)) % views.length]
-                setView(next)
-                const target = typeof document !== 'undefined' ? document.getElementById('sev-board-tab-' + next) : null
-                if (target) target.focus()
-              },
-            },
-            t.tabs[view],
-          ),
-        ),
-      ),
+      h(TabList, {
+        idPrefix: 'sev-board-tab-',
+        controlsId: 'sev-board-view',
+        active: state.view,
+        onSelect: setView,
+        t,
+      }),
       state.view !== 'steps'
         ? h(
             'div',
@@ -749,20 +673,6 @@ function BoardPanel() {
       : null,
   )
 }
-
-const PANEL_STYLES = [
-  '.sev-panel{height:100%;overflow:auto;box-sizing:border-box;padding:20px 24px 32px;color:var(--dsw-alias-label-primary, #18181b);font-size:13px;line-height:1.5;background:var(--dsw-alias-bg-base, var(--dsw-alias-bg-layer-1, #fafafa))}',
-  '.sev-panel-inner{width:100%;max-width:1080px;min-width:0;margin:0 auto;display:flex;flex-direction:column;gap:12px}',
-  '.sev-panel .sev-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}',
-  '.sev-panel .sev-tabs{margin-top:0}',
-  '.sev-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border:1px solid var(--dsw-alias-border-l2, #e4e4e7);border-radius:10px;background:var(--dsw-alias-bg-layer-1, #ffffff);overflow:hidden}',
-  '.sev-filterbar{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:4px 0 0}',
-  '.sev-search-wrap{position:relative;flex:1;min-width:180px;display:flex;align-items:center}',
-  '.sev-search-wrap svg{position:absolute;left:10px;color:var(--dsw-alias-label-secondary, #52525b);pointer-events:none}',
-  '.sev-search{width:100%;height:30px;padding:0 10px 0 30px;border:1px solid var(--dsw-alias-border-l2, #e4e4e7);border-radius:6px;background:var(--dsw-alias-bg-layer-1, #ffffff);color:inherit;font:inherit;font-size:12px;box-sizing:border-box}',
-  '.sev-search:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary, #4d6bfe);outline-offset:1px}',
-  '@media(max-width:640px){.sev-panel{padding:16px 12px 24px}.sev-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.sev-kpi:nth-child(2){border-right:none}.sev-kpi:nth-child(1),.sev-kpi:nth-child(2){border-bottom:1px solid var(--dsw-alias-border-l1, #e4e4e7)}}',
-]
 
 function FooterAction(props: { wide?: boolean }) {
   const { t } = useLang()

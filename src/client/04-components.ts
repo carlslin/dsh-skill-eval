@@ -2,6 +2,108 @@
 const FOCUSABLE_SELECTOR =
   'button,[href],input,select,textarea,summary,audio[controls],video[controls],[contenteditable]:not([contenteditable="false"]),[tabindex]:not([tabindex="-1"])'
 
+/** Keep Tab / Shift+Tab cycling inside an aria-modal dialog root. */
+function trapDialogFocus(event: import('react').KeyboardEvent, root: HTMLElement | null) {
+  if (event.key !== 'Tab' || !root) return
+  const focusable = [...root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)].filter(
+    (node) =>
+      node.tabIndex >= 0 &&
+      !(node as HTMLButtonElement).disabled &&
+      !node.hidden &&
+      !node.closest('[hidden]') &&
+      (typeof getComputedStyle !== 'function' ||
+        (getComputedStyle(node).display !== 'none' && getComputedStyle(node).visibility !== 'hidden')),
+  )
+  if (focusable.length === 0) {
+    event.preventDefault()
+    root.focus()
+    return
+  }
+  const first = focusable[0]
+  const last = focusable[focusable.length - 1]
+  const active = document.activeElement
+  if (!root.contains(active) || active === root) {
+    event.preventDefault()
+    ;(event.shiftKey ? last : first).focus()
+    return
+  }
+  if (event.shiftKey && active === first) {
+    event.preventDefault()
+    last.focus()
+  } else if (!event.shiftKey && active === last) {
+    event.preventDefault()
+    first.focus()
+  }
+}
+
+const REPORT_VIEWS: ReportView[] = ['skills', 'steps', 'runs', 'mcp', 'dev']
+
+/** Shared roving-tabindex tab strip used by both BoardPanel and ReportOverlay. */
+function TabList(props: {
+  idPrefix: string
+  controlsId: string
+  active: ReportView
+  onSelect: (view: ReportView) => void
+  t: Texts
+}) {
+  const { idPrefix, controlsId, active, onSelect, t } = props
+  return h(
+    'div',
+    { className: 'sev-tabs', role: 'tablist' },
+    REPORT_VIEWS.map((view) =>
+      h(
+        'button',
+        {
+          key: view,
+          type: 'button',
+          role: 'tab',
+          id: idPrefix + view,
+          'aria-controls': controlsId,
+          'aria-selected': active === view,
+          tabIndex: active === view ? 0 : -1,
+          className: 'sev-tab' + (active === view ? ' sev-tab--on' : ''),
+          onClick: () => onSelect(view),
+          onKeyDown: (event: import('react').KeyboardEvent) => {
+            if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return
+            event.preventDefault()
+            const index = REPORT_VIEWS.indexOf(view)
+            const next =
+              REPORT_VIEWS[(index + (event.key === 'ArrowRight' ? 1 : REPORT_VIEWS.length - 1)) % REPORT_VIEWS.length]
+            onSelect(next)
+            const target = typeof document !== 'undefined' ? document.getElementById(idPrefix + next) : null
+            if (target) target.focus()
+          },
+        },
+        t.tabs[view],
+      ),
+    ),
+  )
+}
+
+/** Shared clipboard copy feedback state with unmount guard and reset timer cleanup. */
+function useCopyFeedback(getText: () => string | null, resetMs = 1500) {
+  const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle')
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const mounted = useRef(true)
+  useEffect(
+    () => () => {
+      mounted.current = false
+      if (timer.current) clearTimeout(timer.current)
+    },
+    [],
+  )
+  const copy = async () => {
+    const text = getText()
+    if (text === null) return
+    const ok = await copyText(text)
+    if (!mounted.current) return
+    setState(ok ? 'copied' : 'failed')
+    if (timer.current) clearTimeout(timer.current)
+    timer.current = setTimeout(() => setState('idle'), resetMs)
+  }
+  return { state, copy }
+}
+
 function svgIcon(size: number | undefined, children: ReactNode) {
   const s = size || 14
   return h(

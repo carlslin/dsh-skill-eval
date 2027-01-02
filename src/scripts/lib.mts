@@ -295,3 +295,69 @@ export async function httpGet(
     clearTimeout(timer)
   }
 }
+
+export function isUnreachableError(error: unknown): boolean {
+  if (error && typeof error === 'object' && (error as { unreachable?: unknown }).unreachable === true) return true
+  const message = sanitizeErrorText(error instanceof Error ? error.message : String(error))
+  return /is unreachable|fetch failed|ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|ETIMEDOUT|network timeout/i.test(message)
+}
+
+export function wrapFetchError(url: string, raw: unknown): Error {
+  const failure = raw as { unreachable?: unknown; code?: string; message?: unknown } | null
+  const message = sanitizeErrorText(
+    raw instanceof Error
+      ? raw.message
+      : raw && typeof raw === 'object' && typeof failure?.message === 'string'
+        ? failure.message
+        : String(raw),
+  )
+  if (message.includes('is unreachable')) {
+    const error = new Error(message) as Error & { unreachable?: boolean }
+    if (failure?.unreachable === true) error.unreachable = true
+    return error
+  }
+  if (message.includes('→ HTTP') || message.includes('(expected ') || message.includes('invalid JSON')) {
+    return new Error(message)
+  }
+  const detail = sanitizeErrorText(
+    failure && typeof failure.code === 'string' && failure.code ? failure.code : message || 'fetch failed',
+  )
+  const error = new Error(`${sanitizeErrorText(url)} is unreachable (${detail})`) as Error & { unreachable?: boolean }
+  error.unreachable = true
+  return error
+}
+
+export function parseJsonResponse(label: string, body: string): Json {
+  try {
+    return JSON.parse(body)
+  } catch (cause) {
+    const message = cause instanceof Error ? cause.message : String(cause)
+    throw new Error(`${label} → invalid JSON (${sanitizeErrorText(message)})`, { cause })
+  }
+}
+
+/** GET JSON with optional 404 fallback pathname and normalized error messages. */
+export async function httpGetJson(
+  base: string,
+  pathname: string,
+  { fallbackPathname, timeoutMs }: { fallbackPathname?: string; timeoutMs?: number } = {},
+): Promise<Json> {
+  const tryOne = async (targetPath: string) => {
+    const url = `${displayBaseUrl(base)}${targetPath}`
+    const { body } = await httpGet(base, targetPath, { expectType: 'application/json', timeoutMs })
+    return parseJsonResponse(url, body)
+  }
+  try {
+    return await tryOne(pathname)
+  } catch (cause) {
+    const message = cause instanceof Error ? cause.message : String(cause)
+    if (fallbackPathname && message.includes('→ HTTP 404')) {
+      try {
+        return await tryOne(fallbackPathname)
+      } catch (fallbackCause) {
+        throw wrapFetchError(`${displayBaseUrl(base)}${fallbackPathname}`, fallbackCause)
+      }
+    }
+    throw wrapFetchError(`${displayBaseUrl(base)}${pathname}`, cause)
+  }
+}

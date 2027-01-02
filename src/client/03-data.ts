@@ -80,9 +80,110 @@ async function fetchReport(url: string, signal?: AbortSignal): Promise<ReportDat
   return response.json()
 }
 
-let loadGeneration = 0
-let activeController: AbortController | null = null
-let cancelActiveLoad: (() => void) | null = null
+function shouldFallbackToCanonical(error: unknown): boolean {
+  const err = error as FetchError | null
+  return Boolean(err && (err.status === 404 || err.notJson || error instanceof SyntaxError))
+}
+
+interface ReportLoaderOptions {
+  suffix: () => string
+  onStart?: () => void
+  onSuccess: (data: ReportData) => Partial<AppState>
+  onError: (message: string) => Partial<AppState>
+  onTimeout: () => Partial<AppState>
+}
+
+/** Shared generation-guarded, abortable, timeout-bounded versioned report loader. */
+function createReportLoader(opts: ReportLoaderOptions) {
+  let generation = 0
+  let activeController: AbortController | null = null
+  let cancelActive: (() => void) | null = null
+
+  const cancel = () => {
+    generation += 1
+    if (cancelActive) {
+      const fn = cancelActive
+      cancelActive = null
+      fn()
+    }
+  }
+
+  const start = (options?: { force?: boolean }) => {
+    // Background polls pass force:false so a slow response is never livelocked
+    // by repeated aborts. User actions (refresh, range switch, save) force.
+    if (options && options.force === false && activeController) return
+    cancel()
+    const myGen = generation
+    const suffix = opts.suffix()
+    const controller = new AbortController()
+    activeController = controller
+    let active = true
+    let timeout: ReturnType<typeof setTimeout> | null = null
+    const release = () => {
+      if (!active) return
+      active = false
+      if (timeout !== null) clearTimeout(timeout)
+      if (activeController === controller) activeController = null
+      if (cancelActive === abortCurrent) cancelActive = null
+    }
+    const abortCurrent = () => {
+      release()
+      try {
+        controller.abort()
+      } catch {
+        // abort is best effort
+      }
+    }
+    cancelActive = abortCurrent
+    const finish = (patch: Partial<AppState>) => {
+      if (!active) return
+      if (myGen !== generation) {
+        release()
+        return
+      }
+      release()
+      store.set((state) => ({ ...state, ...patch }))
+    }
+    timeout = setTimeout(() => {
+      if (!active || myGen !== generation || activeController !== controller) return
+      finish(opts.onTimeout())
+      try {
+        controller.abort()
+      } catch {
+        // abort is best effort
+      }
+    }, reportTimeoutMs())
+    if (opts.onStart) opts.onStart()
+    fetchReport(DATA_URL + suffix, controller.signal)
+      .catch((error: FetchError) => {
+        if (!active || controller.signal.aborted) throw error
+        // a host that predates the versioned alias (or a hot reload that kept
+        // the canonical route) still answers on the unversioned path
+        if (shouldFallbackToCanonical(error)) return fetchReport(DATA_URL_FALLBACK + suffix, controller.signal)
+        throw error
+      })
+      .then((data) => finish(opts.onSuccess(data)))
+      .catch((error) => {
+        if (!active) return
+        if (myGen !== generation) {
+          release()
+          return
+        }
+        const aborted = Boolean(error && (error as { name?: string }).name === 'AbortError')
+        finish(opts.onError(aborted ? REPORT_TIMEOUT_ERROR : error && error.message ? error.message : String(error)))
+      })
+      .finally(() => {
+        if (active) release()
+      })
+  }
+
+  return {
+    start,
+    cancel,
+    isActive: () => activeController !== null,
+  }
+}
+
 let reportConsumers = 0
 
 function dataQuerySuffix(): string {
@@ -92,88 +193,25 @@ function dataQuerySuffix(): string {
   return ''
 }
 
-function load(options?: { force?: boolean }) {
-  // Background polls pass force:false so a slow response is never livelocked
-  // by repeated aborts. User actions (refresh, range switch, save) force.
-  if (options && options.force === false && activeController) return
-  loadGeneration += 1
-  if (cancelActiveLoad) {
-    const cancel = cancelActiveLoad
-    cancelActiveLoad = null
-    cancel()
-  }
-  startLoad()
-}
+const mainLoader = createReportLoader({
+  suffix: dataQuerySuffix,
+  onStart: () => store.set((state) => ({ ...state, loading: true, error: null })),
+  onSuccess: (data) => ({ loading: false, data, error: null, fetchedAt: Date.now() }),
+  onError: (message) => ({ loading: false, error: message }),
+  onTimeout: () => ({ loading: false, error: REPORT_TIMEOUT_ERROR }),
+})
 
-function startLoad() {
-  const generation = loadGeneration
-  const suffix = dataQuerySuffix()
-  const controller = new AbortController()
-  activeController = controller
-  let active = true
-  let timeout: ReturnType<typeof setTimeout> | null = null
-  const release = () => {
-    if (!active) return
-    active = false
-    if (timeout !== null) clearTimeout(timeout)
-    if (activeController === controller) activeController = null
-    if (cancelActiveLoad === cancel) cancelActiveLoad = null
-  }
-  const cancel = () => {
-    release()
-    try {
-      controller.abort()
-    } catch {
-      // abort is best effort
-    }
-  }
-  cancelActiveLoad = cancel
-  const finish = (patch: Partial<AppState>) => {
-    if (!active) return
-    if (generation !== loadGeneration) {
-      release()
-      return
-    }
-    release()
-    store.set((state) => ({ ...state, ...patch }))
-  }
-  timeout = setTimeout(() => {
-    if (!active || generation !== loadGeneration || activeController !== controller) return
-    finish({ loading: false, error: REPORT_TIMEOUT_ERROR })
-    try {
-      controller.abort()
-    } catch {
-      // abort is best effort
-    }
-  }, reportTimeoutMs())
-  store.set((state) => ({ ...state, loading: true, error: null }))
-  fetchReport(DATA_URL + suffix, controller.signal)
-    .catch((error: FetchError) => {
-      if (!active || controller.signal.aborted) throw error
-      // a host that predates the versioned alias (or a hot reload that kept
-      // the canonical route) still answers on the unversioned path
-      if (error && (error.status === 404 || error.notJson || error instanceof SyntaxError))
-        return fetchReport(DATA_URL_FALLBACK + suffix, controller.signal)
-      throw error
-    })
-    .then((data) => finish({ loading: false, data, error: null, fetchedAt: Date.now() }))
-    .catch((error) => {
-      if (!active) return
-      if (generation !== loadGeneration) {
-        release()
-        return
-      }
-      const aborted = Boolean(error && (error as { name?: string }).name === 'AbortError')
-      finish({
-        loading: false,
-        error: aborted ? REPORT_TIMEOUT_ERROR : error && error.message ? error.message : String(error),
-      })
-    })
-    .finally(() => {
-      if (active) {
-        release()
-      }
-    })
+// Turn strips always need an all-time report so historical turns stay visible
+// even when the board is filtered to 7d/30d.
+const turnLoader = createReportLoader({
+  suffix: () => '',
+  onSuccess: (data) => ({ turnData: data, turnFetchedAt: Date.now(), turnAttemptedAt: Date.now() }),
+  onError: () => ({ turnAttemptedAt: Date.now() }),
+  onTimeout: () => ({ turnAttemptedAt: Date.now() }),
+})
+
+function load(options?: { force?: boolean }) {
+  mainLoader.start(options)
 }
 
 function acquireReport() {
@@ -183,16 +221,11 @@ function acquireReport() {
 function releaseReport() {
   reportConsumers = Math.max(0, reportConsumers - 1)
   if (reportConsumers > 0) return
-  loadGeneration += 1
-  if (cancelActiveLoad) {
-    const cancel = cancelActiveLoad
-    cancelActiveLoad = null
-    cancel()
-  }
+  mainLoader.cancel()
   if (store.get().loading) {
     store.set((state) => (state.loading ? { ...state, loading: false, error: null } : state))
   }
-  cancelTurnLoad()
+  turnLoader.cancel()
 }
 
 const REFRESH_MS = 5000
@@ -202,21 +235,6 @@ function ensureReport() {
   if (state.loading) return
   if (state.data && Date.now() - state.fetchedAt < 10000) return
   load()
-}
-
-// Turn strips always need an all-time report so historical turns stay visible
-// even when the board is filtered to 7d/30d.
-let turnLoadGeneration = 0
-let turnController: AbortController | null = null
-let cancelActiveTurnLoad: (() => void) | null = null
-
-function cancelTurnLoad() {
-  turnLoadGeneration += 1
-  if (cancelActiveTurnLoad) {
-    const cancel = cancelActiveTurnLoad
-    cancelActiveTurnLoad = null
-    cancel()
-  }
 }
 
 function turnReportData(state: AppState = store.get()): ReportData | null {
@@ -230,83 +248,13 @@ function ensureTurnReport() {
     ensureReport()
     return
   }
-  if (turnController) return
+  if (turnLoader.isActive()) return
   if (state.turnData && Date.now() - (state.turnFetchedAt ?? 0) < 10000) return
   loadTurnReport()
 }
 
 function loadTurnReport(options?: { force?: boolean }) {
-  if (options && options.force === false && turnController) return
-  turnLoadGeneration += 1
-  if (cancelActiveTurnLoad) {
-    const cancel = cancelActiveTurnLoad
-    cancelActiveTurnLoad = null
-    cancel()
-  }
-  startTurnLoad()
-}
-
-function startTurnLoad() {
-  const generation = turnLoadGeneration
-  const controller = new AbortController()
-  turnController = controller
-  let active = true
-  let timeout: ReturnType<typeof setTimeout> | null = null
-  const release = () => {
-    if (!active) return
-    active = false
-    if (timeout !== null) clearTimeout(timeout)
-    if (turnController === controller) turnController = null
-    if (cancelActiveTurnLoad === cancel) cancelActiveTurnLoad = null
-  }
-  const cancel = () => {
-    release()
-    try {
-      controller.abort()
-    } catch {
-      // abort is best effort
-    }
-  }
-  cancelActiveTurnLoad = cancel
-  const finish = (patch: Partial<AppState>) => {
-    if (!active) return
-    if (generation !== turnLoadGeneration) {
-      release()
-      return
-    }
-    release()
-    store.set((state) => ({ ...state, ...patch }))
-  }
-  timeout = setTimeout(() => {
-    if (!active || generation !== turnLoadGeneration || turnController !== controller) return
-    finish({ turnAttemptedAt: Date.now() })
-    try {
-      controller.abort()
-    } catch {
-      // abort is best effort
-    }
-  }, reportTimeoutMs())
-  fetchReport(DATA_URL, controller.signal)
-    .catch((error: FetchError) => {
-      if (!active || controller.signal.aborted) throw error
-      if (error && (error.status === 404 || error.notJson || error instanceof SyntaxError))
-        return fetchReport(DATA_URL_FALLBACK, controller.signal)
-      throw error
-    })
-    .then((data) => finish({ turnData: data, turnFetchedAt: Date.now(), turnAttemptedAt: Date.now() }))
-    .catch(() => {
-      if (!active) return
-      if (generation !== turnLoadGeneration) {
-        release()
-        return
-      }
-      finish({ turnAttemptedAt: Date.now() })
-    })
-    .finally(() => {
-      if (active) {
-        release()
-      }
-    })
+  turnLoader.start(options)
 }
 
 // Versioned aliases survive hot reloads where the canonical route is still

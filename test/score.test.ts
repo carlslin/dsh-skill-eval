@@ -2,18 +2,20 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   DEFAULT_WEIGHTS,
-  bootstrapCallRate,
-  bootstrapRate,
+  abandonEligibleWindows,
   aggregate,
   estimateCatalogTokens,
   gradeOf,
   isCorrection,
+  isExemptModality,
   median,
+  modelKeyOf,
+  producedOutcomeCount,
   scoreSkill,
   staticProfile,
 } from '../src/lib/score.ts'
 import type { Sample, Tokens, WindowRecord } from '../src/lib/types.ts'
-import { bootstrapCI } from '../src/lib/stats.ts'
+import { bootstrapCI, bootstrapCallRate, bootstrapRate } from '../src/lib/stats.ts'
 
 const GOOD_SKILL = {
   name: 'pdf-tools',
@@ -626,4 +628,35 @@ test('isCorrection ignores fenced code blocks and "nothing\'s wrong"', () => {
   assert.equal(isCorrection("looks great, nothing's wrong here"), false)
   assert.equal(isCorrection('check this snippet:\n```\nthat is wrong\nno, try again\n```\n'), false)
   assert.equal(isCorrection('no, that is wrong, please fix it'), true)
+})
+
+test('canonical scoring domain helpers enforce single-owner invariants', () => {
+  assert.equal(
+    producedOutcomeCount({
+      deliverables: 2,
+      workspaceChanges: 1,
+      jobsSettled: 3,
+      jobsFailed: 5,
+      tasksCompleted: 1,
+      tasksFailed: 4,
+      workflowRuns: 2,
+    }),
+    9,
+  )
+  assert.equal(producedOutcomeCount(null), 0)
+  assert.equal(isExemptModality('advisory'), true)
+  assert.equal(isExemptModality('format'), true)
+  assert.equal(isExemptModality('procedure'), false)
+  assert.equal(isExemptModality('unknown'), false)
+  assert.equal(modelKeyOf({ provider: 'anthropic', model: 'claude' }), 'anthropic/claude')
+  assert.equal(modelKeyOf({ model: 'gpt-x' }), 'gpt-x')
+  assert.equal(modelKeyOf({}), 'unknown')
+  assert.equal(modelKeyOf(null), 'unknown')
+  const windows: WindowRecord[] = [
+    { origin: 'root', closeReason: 'user-turn' },
+    { origin: 'subagent', closeReason: 'user-turn' },
+    { origin: 'root', closeReason: 'evicted' },
+  ]
+  assert.equal(abandonEligibleWindows(windows).length, 1)
+  assert.equal(abandonEligibleWindows([{ origin: 'subagent', closeReason: 'user-turn' }]).length, 1)
 })

@@ -1,24 +1,29 @@
 /**
- * Runtime settings page support.
+ * Runtime settings module.
  *
  * The plugin config lives in the profile, which is not editable from a browser.
- * This module keeps a small, validated override file inside the data directory
- * (`settings.json`) so the reporting board can expose a configuration page
- * without touching profile files. Overrides win over profile values and are
- * applied on the next load as well as immediately in memory.
+ * This module keeps one declarative field specification, validates overrides
+ * (including effective weight sum and descending grade bands), commits them
+ * atomically to `settings.json`, builds the client settings payload, and
+ * renders the standalone HTML config page.
  */
 
 import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { escapeHtml as escape } from './html.ts'
+import { normalizeBasePath } from './http.ts'
 import { DEFAULT_THRESHOLDS } from './score.ts'
 import { ensurePrivateDir, withFileLock, writePrivateAtomic } from './store.ts'
+import type { Json } from './types.ts'
+
+export type SettingsGroupId = 'scoring' | 'cost' | 'advice' | 'mcp' | 'snapshots'
 
 export interface SettingsField {
   key: string
   label: string
   type: 'number' | 'boolean'
+  default: number | boolean
   min?: number
   max?: number
   step?: number
@@ -30,149 +35,20 @@ export interface SettingsField {
   groupZh?: string
 }
 
-const NUMBER = (min: number, max: number, step = 1) => ({ type: 'number' as const, min, max, step })
-const BOOL = { type: 'boolean' as const }
-
-/** Every field the settings page may change, with bounds and labels. */
-export const SETTINGS_FIELDS: SettingsField[] = [
-  { key: 'weights.static', label: 'weight: static', ...NUMBER(0, 100, 5) },
-  { key: 'weights.reliability', label: 'weight: reliability', ...NUMBER(0, 100, 5) },
-  { key: 'weights.effectiveness', label: 'weight: effectiveness', ...NUMBER(0, 100, 5) },
-  { key: 'weights.efficiency', label: 'weight: efficiency', ...NUMBER(0, 100, 5) },
-  { key: 'thresholds.excellent', label: 'grade A ≥', ...NUMBER(1, 100) },
-  { key: 'thresholds.good', label: 'grade B ≥', ...NUMBER(1, 100) },
-  { key: 'thresholds.pass', label: 'grade C ≥', ...NUMBER(1, 100) },
-  { key: 'minSamples', label: 'min samples for an interval', ...NUMBER(1, 100) },
-  { key: 'windowToolCalls', label: 'window evidence limit (tool calls)', ...NUMBER(1, 200) },
-  { key: 'windowTtlMs', label: 'window TTL (ms)', ...NUMBER(60000, 86400000, 60000) },
-  { key: 'maxAdvice', label: 'max actionable fixes per report', ...NUMBER(1, 10) },
-  { key: 'ciResamples', label: 'bootstrap resamples', ...NUMBER(0, 2000) },
-  { key: 'tokenBudgetPerLoad', label: 'token budget per load', ...NUMBER(1000, 1000000, 1000) },
-  { key: 'cacheReadWeight', label: 'cached input weight', ...NUMBER(0, 1, 0.05) },
-  { key: 'pruneMinLoads', label: 'prune after N loads', ...NUMBER(1, 100) },
-  { key: 'pruneMaxScore', label: 'prune below score', ...NUMBER(0, 100) },
-  { key: 'editBudgetMax', label: 'edit budget max', ...NUMBER(1, 10) },
-  { key: 'editBudgetMin', label: 'edit budget min', ...NUMBER(1, 10) },
-  { key: 'editBudgetHorizon', label: 'budget anneal horizon', ...NUMBER(1, 30) },
-  { key: 'noveltyWindow', label: 'exploration window', ...NUMBER(2, 10) },
-  { key: 'mcpErrorRatePercent', label: 'MCP error-rate alert %', ...NUMBER(1, 100) },
-  { key: 'mcpToolErrorRatePercent', label: 'MCP tool error-rate alert %', ...NUMBER(1, 100) },
-  { key: 'mcpP95Ms', label: 'MCP p95 alert (ms)', ...NUMBER(100, 600000) },
-  { key: 'mcpToolP95Ms', label: 'MCP tool p95 alert (ms)', ...NUMBER(100, 600000) },
-  { key: 'adviceNoiseFloor', label: 'advice noise floor', ...BOOL },
-  { key: 'redactCorrections', label: 'redact user corrections', ...BOOL },
-  { key: 'countTokens', label: 'capture token usage', ...BOOL },
-  { key: 'promptHint', label: 'inject prompt hint', ...BOOL },
-  { key: 'reportOnTurnEnd', label: 'write snapshot every turn', ...BOOL },
-  { key: 'turnReports', label: 'write per-turn boards', ...BOOL },
-  { key: 'turnReportsKeep', label: 'per-turn boards to keep', ...NUMBER(1, 500) },
-]
-
-// Short help lines mirror the generic settings layout (label + description +
-// control); the same text is shipped to the client form.
-const FIELD_HELP: Record<string, { en: string; zh: string }> = {
-  'weights.static': { en: 'Weight of the authoring-quality dimension.', zh: '静态质量维度的权重。' },
-  'weights.reliability': { en: 'Weight of load success and follow-up errors.', zh: '加载成功率与后续错误的权重。' },
-  'weights.effectiveness': { en: 'Weight of user corrections and ignored loads.', zh: '用户纠正与加载后忽略的权重。' },
-  'weights.efficiency': { en: 'Weight of tool calls, latency and tokens.', zh: '工具调用、延迟与 token 的权重。' },
-  'thresholds.excellent': { en: 'Total score needed to reach grade A.', zh: '总分达到多少才算 A 级。' },
-  'thresholds.good': { en: 'Total score needed to reach grade B.', zh: '总分达到多少才算 B 级。' },
-  'thresholds.pass': { en: 'Total score needed to reach grade C.', zh: '总分达到多少才算 C 级。' },
-  minSamples: { en: 'Loads before an interval and grade become stable.', zh: '达到多少加载后区间与等级才算稳定。' },
-  windowToolCalls: {
-    en: 'Tool calls after a load that still count as evidence (applies immediately).',
-    zh: '加载后多少次工具调用仍计为证据（立即生效）。',
-  },
-  maxAdvice: { en: 'Actionable fixes shown per skill.', zh: '每个技能展示的可行动修复数。' },
-  ciResamples: {
-    en: 'Bootstrap resamples for the 95% interval (0 disables it; high values cost CPU per report).',
-    zh: '95% 区间的 bootstrap 重采样次数（0 关闭；数值越大每次报告越耗 CPU）。',
-  },
-  windowTtlMs: { en: 'How long an open window keeps waiting for follow-up work.', zh: '打开的窗口等待后续工作多久。' },
-  tokenBudgetPerLoad: {
-    en: 'Billable tokens one load may cost before efficiency reacts.',
-    zh: '单次加载可计费 token 预算，超出会拉低效率分。',
-  },
-  cacheReadWeight: {
-    en: 'How much a cached input token counts against the budget.',
-    zh: '缓存输入 token 折算进预算的比例。',
-  },
-  countTokens: {
-    en: 'Attribute real provider usage to the open windows.',
-    zh: '把真实 provider 用量归因到打开的窗口。',
-  },
-  adviceNoiseFloor: {
-    en: 'Only keep a rate-based severity when it clears its 95% interval.',
-    zh: '只有越过 95% 区间的比例类问题才保持原严重度。',
-  },
-  redactCorrections: {
-    en: 'Store only a redacted placeholder for user correction text.',
-    zh: '用户纠正只存脱敏占位符，不存原文。',
-  },
-  pruneMinLoads: { en: 'Loads required before a prune recommendation appears.', zh: '出现剪枝建议前所需的加载次数。' },
-  editBudgetHorizon: {
-    en: 'Accepted edits over which the budget anneals to its minimum.',
-    zh: '编辑预算退火到下限所需的已接受改动数。',
-  },
-  noveltyWindow: {
-    en: 'Consecutive same-dimension edits that trigger exploration.',
-    zh: '连续同维度改动达到多少次时触发探索转向。',
-  },
-  pruneMaxScore: {
-    en: 'Score below which a well-sampled skill is a prune candidate.',
-    zh: '样本充足时，低于该分数会成为剪枝候选。',
-  },
-  editBudgetMax: { en: 'Concurrent edits a first-round skill may carry.', zh: '首轮技能允许同时改动的数量。' },
-  editBudgetMin: { en: 'Floor after the budget anneals.', zh: '预算退火后的下限。' },
-  mcpErrorRatePercent: {
-    en: 'MCP server error rate that raises a critical fix.',
-    zh: 'MCP 服务器错误率达到多少时给出 critical 修复。',
-  },
-  mcpP95Ms: {
-    en: 'MCP server p95 latency that raises a slow-server warning.',
-    zh: 'MCP 服务器 p95 延迟达到多少时告警。',
-  },
-  mcpToolErrorRatePercent: {
-    en: 'Single MCP tool error rate that raises a warning.',
-    zh: '单个 MCP 工具错误率达到多少时告警。',
-  },
-  mcpToolP95Ms: {
-    en: 'Single MCP tool p95 latency that raises a slow-tool warning.',
-    zh: '单个 MCP 工具 p95 延迟达到多少时告警。',
-  },
-  promptHint: {
-    en: 'Adds ~120-140 tokens/turn. The two tool schemas add ~500-670 more; off removes only the hint. Result strip, board and snapshots are 0.',
-    zh: '每轮约 120–140 tokens；两个工具 schema 另约 500–670。关闭只去掉提示词，不等于零固定开销；结果条/看板/快照 0 token。',
-  },
-  reportOnTurnEnd: {
-    en: 'Write latest.md/latest.json after each settled turn. Trio: latest + turns + keep.',
-    zh: '每个结算回合后写 latest.md/latest.json。快照三件套：latest + turns + keep。',
-  },
-  turnReports: {
-    en: 'Write one board per settled turn under reports/turns/.',
-    zh: '每个结算回合在 reports/turns/ 下写一块看板。',
-  },
-  turnReportsKeep: {
-    en: 'How many per-turn boards to keep.',
-    zh: '保留多少块按回合看板。',
-  },
-}
-const FIELD_UNIT: Record<string, string> = {
-  'weights.static': '%',
-  'weights.reliability': '%',
-  'weights.effectiveness': '%',
-  'weights.efficiency': '%',
-  minSamples: 'loads',
-  windowToolCalls: 'calls',
-  windowTtlMs: 'ms',
-  tokenBudgetPerLoad: 'tokens',
-  pruneMinLoads: 'loads',
-  editBudgetMax: 'edits',
-  editBudgetMin: 'edits',
-  editBudgetHorizon: 'edits',
-  turnReportsKeep: 'boards',
-  mcpP95Ms: 'ms',
-  mcpToolP95Ms: 'ms',
+interface SettingsSpecEntry {
+  key: string
+  label: string
+  labelZh: string
+  type: 'number' | 'boolean'
+  default: number | boolean
+  integer?: boolean
+  min?: number
+  max?: number
+  step?: number
+  help: string
+  helpZh: string
+  unit?: string
+  group: SettingsGroupId
 }
 
 /** Units are stored in English; the Chinese page and the in-panel form use these. */
@@ -184,114 +60,390 @@ export const UNIT_ZH: Record<string, string> = {
   boards: '块看板',
 }
 
-for (const field of SETTINGS_FIELDS) {
-  const help = FIELD_HELP[field.key]
-  if (help) {
-    field.help = help.en
-    field.helpZh = help.zh
-  }
-  if (FIELD_UNIT[field.key]) {
-    field.unit = FIELD_UNIT[field.key]
-    field.unitZh = UNIT_ZH[field.unit] ?? field.unit
-  }
-}
-
-const FIELD_BY_KEY = new Map(SETTINGS_FIELDS.map((field) => [field.key, field]))
-
 export function unitLabel(unit: string | null | undefined, zh: boolean): string {
   if (!unit) return ''
   return zh ? (UNIT_ZH[unit] ?? unit) : unit
 }
 
-export const SETTINGS_GROUPS = [
+const GROUP_DEFS: ReadonlyArray<{ id: SettingsGroupId; title: string; titleZh: string }> = [
+  { id: 'scoring', title: 'Scoring', titleZh: '评分权重与阈值' },
+  { id: 'cost', title: 'Cost', titleZh: '成本' },
+  { id: 'advice', title: 'Advice & lifecycle', titleZh: '建议与生命周期' },
+  { id: 'mcp', title: 'MCP', titleZh: 'MCP' },
+  { id: 'snapshots', title: 'Snapshots & output', titleZh: '快照与输出' },
+]
+
+const GROUP_DEF_BY_ID = new Map(GROUP_DEFS.map((group) => [group.id, group]))
+
+const INT = (min: number, max: number, step = 1) => ({ type: 'number' as const, integer: true, min, max, step })
+const NUM = (min: number, max: number, step: number) => ({ type: 'number' as const, integer: false, min, max, step })
+const BOOL = { type: 'boolean' as const }
+
+/** Single declarative specification for every editable setting. */
+const SETTINGS_SPEC: readonly SettingsSpecEntry[] = [
   {
-    title: 'Scoring',
-    titleZh: '评分权重与阈值',
-    keys: [
-      'weights.static',
-      'weights.reliability',
-      'weights.effectiveness',
-      'weights.efficiency',
-      'thresholds.excellent',
-      'thresholds.good',
-      'thresholds.pass',
-      'minSamples',
-      'maxAdvice',
-      'ciResamples',
-    ],
-  },
-  { title: 'Cost', titleZh: '成本', keys: ['tokenBudgetPerLoad', 'cacheReadWeight', 'countTokens'] },
-  {
-    title: 'Advice & lifecycle',
-    titleZh: '建议与生命周期',
-    keys: [
-      'adviceNoiseFloor',
-      'redactCorrections',
-      'windowToolCalls',
-      'windowTtlMs',
-      'pruneMinLoads',
-      'pruneMaxScore',
-      'editBudgetMax',
-      'editBudgetMin',
-      'editBudgetHorizon',
-      'noveltyWindow',
-    ],
+    key: 'weights.static',
+    group: 'scoring',
+    default: 30,
+    label: 'weight: static',
+    labelZh: '权重：静态质量',
+    ...NUM(0, 100, 5),
+    unit: '%',
+    help: 'Weight of the authoring-quality dimension.',
+    helpZh: '静态质量维度的权重。',
   },
   {
-    title: 'MCP',
-    titleZh: 'MCP',
-    keys: ['mcpErrorRatePercent', 'mcpToolErrorRatePercent', 'mcpP95Ms', 'mcpToolP95Ms'],
+    key: 'weights.reliability',
+    group: 'scoring',
+    default: 25,
+    label: 'weight: reliability',
+    labelZh: '权重：可靠性',
+    ...NUM(0, 100, 5),
+    unit: '%',
+    help: 'Weight of load success and follow-up errors.',
+    helpZh: '加载成功率与后续错误的权重。',
   },
   {
-    title: 'Snapshots & output',
-    titleZh: '快照与输出',
-    keys: ['promptHint', 'reportOnTurnEnd', 'turnReports', 'turnReportsKeep'],
+    key: 'weights.effectiveness',
+    group: 'scoring',
+    default: 30,
+    label: 'weight: effectiveness',
+    labelZh: '权重：有效性',
+    ...NUM(0, 100, 5),
+    unit: '%',
+    help: 'Weight of user corrections and ignored loads.',
+    helpZh: '用户纠正与加载后忽略的权重。',
+  },
+  {
+    key: 'weights.efficiency',
+    group: 'scoring',
+    default: 15,
+    label: 'weight: efficiency',
+    labelZh: '权重：效率',
+    ...NUM(0, 100, 5),
+    unit: '%',
+    help: 'Weight of tool calls, latency and tokens.',
+    helpZh: '工具调用、延迟与 token 的权重。',
+  },
+  {
+    key: 'thresholds.excellent',
+    group: 'scoring',
+    default: 90,
+    label: 'grade A ≥',
+    labelZh: 'A 级下限',
+    ...INT(1, 100),
+    help: 'Total score needed to reach grade A.',
+    helpZh: '总分达到多少才算 A 级。',
+  },
+  {
+    key: 'thresholds.good',
+    group: 'scoring',
+    default: 80,
+    label: 'grade B ≥',
+    labelZh: 'B 级下限',
+    ...INT(1, 100),
+    help: 'Total score needed to reach grade B.',
+    helpZh: '总分达到多少才算 B 级。',
+  },
+  {
+    key: 'thresholds.pass',
+    group: 'scoring',
+    default: 70,
+    label: 'grade C ≥',
+    labelZh: 'C 级下限',
+    ...INT(1, 100),
+    help: 'Total score needed to reach grade C.',
+    helpZh: '总分达到多少才算 C 级。',
+  },
+  {
+    key: 'minSamples',
+    group: 'scoring',
+    default: 3,
+    label: 'min samples for an interval',
+    labelZh: '给区间所需最小样本',
+    ...INT(1, 100),
+    unit: 'loads',
+    help: 'Loads before an interval and grade become stable.',
+    helpZh: '达到多少加载后区间与等级才算稳定。',
+  },
+  {
+    key: 'windowToolCalls',
+    group: 'advice',
+    default: 12,
+    label: 'window evidence limit (tool calls)',
+    labelZh: '窗口证据上限 (调用数)',
+    ...INT(1, 200),
+    unit: 'calls',
+    help: 'Tool calls after a load that still count as evidence (applies immediately).',
+    helpZh: '加载后多少次工具调用仍计为证据（立即生效）。',
+  },
+  {
+    key: 'windowTtlMs',
+    group: 'advice',
+    default: 1_800_000,
+    label: 'window TTL (ms)',
+    labelZh: '窗口有效期 (ms)',
+    ...INT(60000, 86400000, 60000),
+    unit: 'ms',
+    help: 'How long an open window keeps waiting for follow-up work.',
+    helpZh: '打开的窗口等待后续工作多久。',
+  },
+  {
+    key: 'maxAdvice',
+    group: 'scoring',
+    default: 3,
+    label: 'max actionable fixes per report',
+    labelZh: '每轮最多可行动建议',
+    ...INT(1, 10),
+    help: 'Actionable fixes shown per skill.',
+    helpZh: '每个技能展示的可行动修复数。',
+  },
+  {
+    key: 'ciResamples',
+    group: 'scoring',
+    default: 200,
+    label: 'bootstrap resamples',
+    labelZh: 'bootstrap 重采样次数',
+    ...INT(0, 2000),
+    help: 'Bootstrap resamples for the 95% interval (0 disables it; high values cost CPU per report).',
+    helpZh: '95% 区间的 bootstrap 重采样次数（0 关闭；数值越大每次报告越耗 CPU）。',
+  },
+  {
+    key: 'tokenBudgetPerLoad',
+    group: 'cost',
+    default: 20_000,
+    label: 'token budget per load',
+    labelZh: '单次加载 token 预算',
+    ...INT(1000, 1000000, 1000),
+    unit: 'tokens',
+    help: 'Billable tokens one load may cost before efficiency reacts.',
+    helpZh: '单次加载可计费 token 预算，超出会拉低效率分。',
+  },
+  {
+    key: 'cacheReadWeight',
+    group: 'cost',
+    default: 0,
+    label: 'cached input weight',
+    labelZh: '缓存命中折算权重',
+    ...NUM(0, 1, 0.05),
+    help: 'How much a cached input token counts against the budget.',
+    helpZh: '缓存输入 token 折算进预算的比例。',
+  },
+  {
+    key: 'pruneMinLoads',
+    group: 'advice',
+    default: 12,
+    label: 'prune after N loads',
+    labelZh: '剪枝所需加载次数',
+    ...INT(1, 100),
+    unit: 'loads',
+    help: 'Loads required before a prune recommendation appears.',
+    helpZh: '出现剪枝建议前所需的加载次数。',
+  },
+  {
+    key: 'pruneMaxScore',
+    group: 'advice',
+    default: 60,
+    label: 'prune below score',
+    labelZh: '低于该分数进入剪枝候选',
+    ...INT(0, 100),
+    help: 'Score below which a well-sampled skill is a prune candidate.',
+    helpZh: '样本充足时，低于该分数会成为剪枝候选。',
+  },
+  {
+    key: 'editBudgetMax',
+    group: 'advice',
+    default: 4,
+    label: 'edit budget max',
+    labelZh: '编辑预算上限',
+    ...INT(1, 10),
+    unit: 'edits',
+    help: 'Concurrent edits a first-round skill may carry.',
+    helpZh: '首轮技能允许同时改动的数量。',
+  },
+  {
+    key: 'editBudgetMin',
+    group: 'advice',
+    default: 1,
+    label: 'edit budget min',
+    labelZh: '编辑预算下限',
+    ...INT(1, 10),
+    unit: 'edits',
+    help: 'Floor after the budget anneals.',
+    helpZh: '预算退火后的下限。',
+  },
+  {
+    key: 'editBudgetHorizon',
+    group: 'advice',
+    default: 6,
+    label: 'budget anneal horizon',
+    labelZh: '预算退火跨度',
+    ...INT(1, 30),
+    unit: 'edits',
+    help: 'Accepted edits over which the budget anneals to its minimum.',
+    helpZh: '编辑预算退火到下限所需的已接受改动数。',
+  },
+  {
+    key: 'noveltyWindow',
+    group: 'advice',
+    default: 2,
+    label: 'exploration window',
+    labelZh: '探索窗口',
+    ...INT(2, 10),
+    help: 'Consecutive same-dimension edits that trigger exploration.',
+    helpZh: '连续同维度改动达到多少次时触发探索转向。',
+  },
+  {
+    key: 'mcpErrorRatePercent',
+    group: 'mcp',
+    default: 20,
+    label: 'MCP error-rate alert %',
+    labelZh: 'MCP 错误率告警 %',
+    ...INT(1, 100),
+    help: 'MCP server error rate that raises a critical fix.',
+    helpZh: 'MCP 服务器错误率达到多少时给出 critical 修复。',
+  },
+  {
+    key: 'mcpToolErrorRatePercent',
+    group: 'mcp',
+    default: 30,
+    label: 'MCP tool error-rate alert %',
+    labelZh: 'MCP 工具错误率告警 %',
+    ...INT(1, 100),
+    help: 'Single MCP tool error rate that raises a warning.',
+    helpZh: '单个 MCP 工具错误率达到多少时告警。',
+  },
+  {
+    key: 'mcpP95Ms',
+    group: 'mcp',
+    default: 3000,
+    label: 'MCP p95 alert (ms)',
+    labelZh: 'MCP p95 告警 (ms)',
+    ...INT(100, 600000),
+    unit: 'ms',
+    help: 'MCP server p95 latency that raises a slow-server warning.',
+    helpZh: 'MCP 服务器 p95 延迟达到多少时告警。',
+  },
+  {
+    key: 'mcpToolP95Ms',
+    group: 'mcp',
+    default: 5000,
+    label: 'MCP tool p95 alert (ms)',
+    labelZh: 'MCP 工具 p95 告警 (ms)',
+    ...INT(100, 600000),
+    unit: 'ms',
+    help: 'Single MCP tool p95 latency that raises a slow-tool warning.',
+    helpZh: '单个 MCP 工具 p95 延迟达到多少时告警。',
+  },
+  {
+    key: 'adviceNoiseFloor',
+    group: 'advice',
+    default: true,
+    label: 'advice noise floor',
+    labelZh: '建议噪声地板',
+    ...BOOL,
+    help: 'Only keep a rate-based severity when it clears its 95% interval.',
+    helpZh: '只有越过 95% 区间的比例类问题才保持原严重度。',
+  },
+  {
+    key: 'redactCorrections',
+    group: 'advice',
+    default: false,
+    label: 'redact user corrections',
+    labelZh: '脱敏用户纠正',
+    ...BOOL,
+    help: 'Store only a redacted placeholder for user correction text.',
+    helpZh: '用户纠正只存脱敏占位符，不存原文。',
+  },
+  {
+    key: 'countTokens',
+    group: 'cost',
+    default: true,
+    label: 'capture token usage',
+    labelZh: '采集 token 用量',
+    ...BOOL,
+    help: 'Attribute real provider usage to the open windows.',
+    helpZh: '把真实 provider 用量归因到打开的窗口。',
+  },
+  {
+    key: 'promptHint',
+    group: 'snapshots',
+    default: true,
+    label: 'inject prompt hint',
+    labelZh: '注入提示词',
+    ...BOOL,
+    help: 'Adds ~120-140 tokens/turn. The two tool schemas add ~500-670 more; off removes only the hint. Result strip, board and snapshots are 0.',
+    helpZh:
+      '每轮约 120–140 tokens；两个工具 schema 另约 500–670。关闭只去掉提示词，不等于零固定开销；结果条/看板/快照 0 token。',
+  },
+  {
+    key: 'reportOnTurnEnd',
+    group: 'snapshots',
+    default: true,
+    label: 'write snapshot every turn',
+    labelZh: '每回合写快照',
+    ...BOOL,
+    help: 'Write latest.md/latest.json after each settled turn. Trio: latest + turns + keep.',
+    helpZh: '每个结算回合后写 latest.md/latest.json。快照三件套：latest + turns + keep。',
+  },
+  {
+    key: 'turnReports',
+    group: 'snapshots',
+    default: true,
+    label: 'write per-turn boards',
+    labelZh: '每回合写看板',
+    ...BOOL,
+    help: 'Write one board per settled turn under reports/turns/.',
+    helpZh: '每个结算回合在 reports/turns/ 下写一块看板。',
+  },
+  {
+    key: 'turnReportsKeep',
+    group: 'snapshots',
+    default: 50,
+    label: 'per-turn boards to keep',
+    labelZh: '看板保留数',
+    ...INT(1, 500),
+    unit: 'boards',
+    help: 'How many per-turn boards to keep.',
+    helpZh: '保留多少块按回合看板。',
   },
 ]
 
-const GROUP_BY_KEY = new Map<string, (typeof SETTINGS_GROUPS)[number]>()
-for (const group of SETTINGS_GROUPS) for (const key of group.keys) GROUP_BY_KEY.set(key, group)
-for (const field of SETTINGS_FIELDS) {
-  const group = GROUP_BY_KEY.get(field.key)
-  if (group) {
-    field.group = group.title
-    field.groupZh = group.titleZh
+/** Every field the settings page may change, derived from SETTINGS_SPEC. */
+export const SETTINGS_FIELDS: SettingsField[] = SETTINGS_SPEC.map((spec) => {
+  const group = GROUP_DEF_BY_ID.get(spec.group)
+  const field: SettingsField = {
+    key: spec.key,
+    label: spec.label,
+    type: spec.type,
+    default: spec.default,
+    help: spec.help,
+    helpZh: spec.helpZh,
+    ...(spec.min !== undefined ? { min: spec.min } : {}),
+    ...(spec.max !== undefined ? { max: spec.max } : {}),
+    ...(spec.step !== undefined ? { step: spec.step } : {}),
+    ...(spec.unit ? { unit: spec.unit, unitZh: UNIT_ZH[spec.unit] ?? spec.unit } : {}),
+    ...(group ? { group: group.title, groupZh: group.titleZh } : {}),
   }
-}
+  return field
+})
 
-export const FIELD_ZH: Record<string, string> = {
-  'weights.static': '权重：静态质量',
-  'weights.reliability': '权重：可靠性',
-  'weights.effectiveness': '权重：有效性',
-  'weights.efficiency': '权重：效率',
-  'thresholds.excellent': 'A 级下限',
-  'thresholds.good': 'B 级下限',
-  'thresholds.pass': 'C 级下限',
-  minSamples: '给区间所需最小样本',
-  windowToolCalls: '窗口证据上限 (调用数)',
-  maxAdvice: '每轮最多可行动建议',
-  ciResamples: 'bootstrap 重采样次数',
-  tokenBudgetPerLoad: '单次加载 token 预算',
-  cacheReadWeight: '缓存命中折算权重',
-  windowTtlMs: '窗口有效期 (ms)',
-  pruneMinLoads: '剪枝所需加载次数',
-  pruneMaxScore: '低于该分数进入剪枝候选',
-  editBudgetMax: '编辑预算上限',
-  editBudgetMin: '编辑预算下限',
-  editBudgetHorizon: '预算退火跨度',
-  noveltyWindow: '探索窗口',
-  mcpErrorRatePercent: 'MCP 错误率告警 %',
-  mcpToolErrorRatePercent: 'MCP 工具错误率告警 %',
-  mcpP95Ms: 'MCP p95 告警 (ms)',
-  mcpToolP95Ms: 'MCP 工具 p95 告警 (ms)',
-  adviceNoiseFloor: '建议噪声地板',
-  redactCorrections: '脱敏用户纠正',
-  countTokens: '采集 token 用量',
-  promptHint: '注入提示词',
-  reportOnTurnEnd: '每回合写快照',
-  turnReports: '每回合写看板',
-  turnReportsKeep: '看板保留数',
-}
+export const SETTINGS_DEFAULTS: Record<string, number | boolean> = Object.fromEntries(
+  SETTINGS_SPEC.map((spec) => [spec.key, spec.default]),
+)
+
+export const FIELD_ZH: Record<string, string> = Object.fromEntries(
+  SETTINGS_SPEC.map((spec) => [spec.key, spec.labelZh]),
+)
+
+export const SETTINGS_GROUPS = GROUP_DEFS.map((group) => ({
+  title: group.title,
+  titleZh: group.titleZh,
+  keys: SETTINGS_SPEC.filter((spec) => spec.group === group.id).map((spec) => spec.key),
+}))
+
+const FIELD_BY_KEY = new Map(SETTINGS_FIELDS.map((field) => [field.key, field]))
+const INTEGER_KEYS = new Set(SETTINGS_SPEC.filter((spec) => spec.integer).map((spec) => spec.key))
 
 type ConfigTarget = Record<string, unknown>
 
@@ -303,35 +455,6 @@ const SET = (target: ConfigTarget, keyPath: string, value: unknown) => {
     target[head] = value
   }
 }
-
-/**
- * Parse and validate submitted values.
- *
- * @param {Record<string, string|boolean|number>} input flat `key → value` map
- * @returns {{values: Record<string, unknown>, errors: Array<{key: string, message: string}>}}
- */
-const INTEGER_KEYS = new Set([
-  'minSamples',
-  'windowToolCalls',
-  'windowTtlMs',
-  'maxAdvice',
-  'ciResamples',
-  'tokenBudgetPerLoad',
-  'thresholds.excellent',
-  'thresholds.good',
-  'thresholds.pass',
-  'pruneMinLoads',
-  'pruneMaxScore',
-  'editBudgetMax',
-  'editBudgetMin',
-  'editBudgetHorizon',
-  'noveltyWindow',
-  'turnReportsKeep',
-  'mcpP95Ms',
-  'mcpToolP95Ms',
-  'mcpErrorRatePercent',
-  'mcpToolErrorRatePercent',
-])
 
 const THRESHOLD_KEYS = ['thresholds.excellent', 'thresholds.good', 'thresholds.pass'] as const
 type ThresholdLeaf = 'excellent' | 'good' | 'pass'
@@ -357,6 +480,26 @@ function baseThreshold(base: unknown, leaf: ThresholdLeaf): number | undefined {
     if (value !== undefined) return value
   }
   return parseFiniteThreshold(raw[leaf])
+}
+
+/**
+ * The settings form only submits changed fields, so merge the patch over the
+ * live config before checking the sum — otherwise saving a single weight
+ * always fails the "positive total" gate.
+ */
+export function effectiveWeightError(
+  values: Record<string, unknown>,
+  baseWeights: Record<string, unknown> = {},
+): { key: string; message: string } | null {
+  const weights: Record<string, unknown> = { ...baseWeights }
+  for (const [key, value] of Object.entries(values ?? {})) {
+    if (key.startsWith('weights.')) weights[key.slice('weights.'.length)] = value
+  }
+  const sum = ['static', 'reliability', 'effectiveness', 'efficiency'].reduce(
+    (total, dimension) => total + (Number(weights[dimension]) || 0),
+    0,
+  )
+  return sum > 0 ? null : { key: 'weights.total', message: 'weights sum must be positive' }
 }
 
 /**
@@ -433,7 +576,7 @@ export function normalizeSettings(
       for (const key of THRESHOLD_KEYS) delete values[key]
     }
   }
-  // Snapshot trio as one object: settings.json (or the settings API) may use
+  // Snapshot trio as one object: settings.json (or the settings route) may use
   // snapshots.latest/turns/keep, or a nested snapshots: {latest, turns, keep}
   // object, instead of the three flat keys. Dotted keys win over the nested
   // object when both are present.
@@ -472,7 +615,6 @@ export function normalizeSettings(
   return { values, errors }
 }
 
-/** Read the override file; missing or unreadable means "no overrides". */
 /**
  * Parse an HTML form body. Unchecked checkboxes are simply absent from a form
  * POST, so booleans must default to false — otherwise "turn this off" can
@@ -596,6 +738,90 @@ export function readSetting(config: object | null | undefined, key: string): unk
   const top = (config as ConfigTarget | null | undefined)?.[head]
   if (leaf) return (top as ConfigTarget | null | undefined)?.[leaf]
   return top
+}
+
+export interface SettingsFieldView {
+  key: string
+  label?: string
+  labelZh?: string
+  default?: number | boolean
+  value?: unknown
+  [extra: string]: unknown
+}
+
+export interface SettingsPages {
+  board: string
+  config: string
+}
+
+/** Payload for the native config page: fields with defaults, live values + version. */
+export function buildSettingsPayload<T extends { key: string; label?: string; default?: number | boolean }>(
+  fields: readonly T[],
+  fieldZh: Record<string, string>,
+  cfg: Json,
+  version: string | null,
+): {
+  fields: (T & SettingsFieldView)[]
+  values: Record<string, unknown>
+  version: string | null
+  pages: SettingsPages
+} {
+  const withValues: (T & SettingsFieldView)[] = fields.map((field) => {
+    const raw = readSetting(cfg, field.key)
+    return {
+      ...field,
+      labelZh: fieldZh[field.key] ?? field.label,
+      value: raw === undefined ? null : raw,
+    }
+  })
+  const dashboardPath = cfg && typeof cfg === 'object' ? (cfg as Record<string, unknown>).dashboardPath : undefined
+  const base = normalizeBasePath(dashboardPath, '/skill-eval')
+  const pages: SettingsPages = version
+    ? { board: `${base}/board/${version}`, config: `${base}/board/${version}/config` }
+    : { board: base, config: `${base}/config` }
+  return {
+    fields: withValues,
+    values: Object.fromEntries(withValues.map((field) => [field.key, field.value])),
+    version,
+    pages,
+  }
+}
+
+let commitQueue: Promise<void> = Promise.resolve()
+
+/**
+ * Validate, persist, and apply one settings submission as a single serialized
+ * transaction so concurrent HTML form and JSON saves cannot race on `config`.
+ */
+export async function commitSettings({
+  settingsDir,
+  input,
+  config,
+  onApplied,
+}: {
+  settingsDir: string | null
+  input: Record<string, unknown>
+  config: Record<string, unknown>
+  onApplied?: () => void
+}): Promise<{ saved: true; errors: [] } | { saved: false; errors: Array<{ key: string; message: string }> }> {
+  const previous = commitQueue
+  let release!: () => void
+  commitQueue = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await previous
+  try {
+    const { values, errors } = normalizeSettings(input, config)
+    const weightError = effectiveWeightError(values, (config.weights ?? {}) as Record<string, unknown>)
+    if (weightError && !errors.some((item) => item.key === 'weights.total')) errors.push(weightError)
+    if (errors.length > 0) return { saved: false, errors }
+    if (settingsDir) await updateSettings(settingsDir, values)
+    applySettings(config, values)
+    onApplied?.()
+    return { saved: true, errors: [] }
+  } finally {
+    release()
+  }
 }
 
 /** Render the configuration page. */

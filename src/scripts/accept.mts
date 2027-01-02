@@ -19,10 +19,11 @@ import {
   displayBaseUrl,
   expectedVersion,
   httpGet,
+  httpGetJson,
   parseCliArgs,
   readPackageManifest,
   resolveBaseUrl,
-  sanitizeErrorText,
+  wrapFetchError,
 } from './lib.mts'
 
 const args = process.argv.slice(2)
@@ -58,70 +59,15 @@ async function findDataDir() {
   return best ? best.dir : null
 }
 
-function unreachable(url: string, raw: unknown) {
-  const cause = raw as { code?: string; message?: string } | null | undefined
-  const detail = sanitizeErrorText(
-    cause && cause.code ? cause.code : cause && cause.message ? cause.message : 'fetch failed',
-  )
-  const error: Error & { unreachable?: boolean } = new Error(`${sanitizeErrorText(url)} is unreachable (${detail})`)
-  error.unreachable = true
-  return error
-}
-
-function wrapFetchError(url: string, raw: unknown): Error {
-  const failure = raw as { unreachable?: unknown; message?: unknown } | null
-  const message = sanitizeErrorText(
-    raw instanceof Error
-      ? raw.message
-      : raw && typeof raw === 'object' && typeof failure?.message === 'string'
-        ? failure.message
-        : String(raw),
-  )
-  if (message.includes('is unreachable')) {
-    const error = new Error(message) as Error & { unreachable?: boolean }
-    if (failure?.unreachable === true) error.unreachable = true
-    return error
-  }
-  if (message.includes('→ HTTP') || message.includes('(expected ') || message.includes('invalid JSON')) {
-    return new Error(message)
-  }
-  return unreachable(url, raw)
-}
-
-function parseJsonResponse(label: string, body: string): Json {
-  try {
-    return JSON.parse(body)
-  } catch (cause) {
-    const message = cause instanceof Error ? cause.message : String(cause)
-    throw new Error(`${label} → invalid JSON (${sanitizeErrorText(message)})`, { cause })
-  }
-}
-
 async function fetchReport(): Promise<Json> {
   if (!baseUrl) throw new Error('no base URL')
-  const pathname = `${dashboard}/data`
-  const url = `${displayBaseUrl(baseUrl)}${pathname}`
-  let body: string
-  try {
-    body = (await httpGet(baseUrl, pathname, { expectType: 'application/json' })).body
-  } catch (cause) {
-    throw wrapFetchError(url, cause)
-  }
-  return parseJsonResponse(url, body)
+  return httpGetJson(baseUrl, `${dashboard}/data`)
 }
 
 async function fetchVersioned(): Promise<Json> {
   if (!baseUrl) throw new Error('no base URL')
   if (!version) throw new Error('package version is unknown')
-  const pathname = `${dashboard}/data/${manifestVersion()}`
-  const url = `${displayBaseUrl(baseUrl)}${pathname}`
-  let body: string
-  try {
-    body = (await httpGet(baseUrl, pathname, { expectType: 'application/json' })).body
-  } catch (cause) {
-    throw wrapFetchError(url, cause)
-  }
-  return parseJsonResponse(url, body)
+  return httpGetJson(baseUrl, `${dashboard}/data/${manifestVersion()}`)
 }
 
 const dashboard = dashboardBase()
@@ -147,40 +93,9 @@ async function fetchConfigPage(): Promise<string> {
 
 async function fetchSettingsApi(): Promise<Json> {
   if (!baseUrl) throw new Error('no base URL')
-  const versioned = `${dashboard}/settings/${manifestVersion()}`
-  const canonical = `${dashboard}/settings`
-  try {
-    const { body } = await httpGet(baseUrl, versioned, { expectType: 'application/json' })
-    try {
-      return JSON.parse(body) as Json
-    } catch (cause) {
-      const message = cause instanceof Error ? cause.message : String(cause)
-      throw new Error(`${displayBaseUrl(baseUrl)}${versioned} → invalid JSON (${sanitizeErrorText(message)})`, {
-        cause,
-      })
-    }
-  } catch (cause) {
-    const message = cause instanceof Error ? cause.message : String(cause)
-    if (message.includes('→ HTTP 404')) {
-      try {
-        const { body } = await httpGet(baseUrl, canonical, { expectType: 'application/json' })
-        try {
-          return JSON.parse(body) as Json
-        } catch (parseCause) {
-          const parseMessage = parseCause instanceof Error ? parseCause.message : String(parseCause)
-          throw new Error(
-            `${displayBaseUrl(baseUrl)}${canonical} → invalid JSON (${sanitizeErrorText(parseMessage)})`,
-            {
-              cause: parseCause,
-            },
-          )
-        }
-      } catch (fallbackCause) {
-        throw wrapFetchError(`${displayBaseUrl(baseUrl)}${canonical}`, fallbackCause)
-      }
-    }
-    throw wrapFetchError(`${displayBaseUrl(baseUrl)}${versioned}`, cause)
-  }
+  return httpGetJson(baseUrl, `${dashboard}/settings/${manifestVersion()}`, {
+    fallbackPathname: `${dashboard}/settings`,
+  })
 }
 
 function manifestVersion() {

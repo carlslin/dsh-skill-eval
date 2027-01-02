@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { EDIT_DIMENSIONS, annealedBudget, explorationDirective } from '../src/lib/report.ts'
+import { EDIT_DIMENSIONS } from '../src/lib/dimensions.ts'
+import { annealedBudget, explorationDirective } from '../src/lib/report.ts'
 
 test('the edit budget anneals from max to min as edits are accepted', () => {
   const values = Array.from({ length: 8 }, (_, accepted) => annealedBudget(accepted, { max: 4, min: 1, horizon: 6 }))

@@ -1,7 +1,7 @@
 /**
- * HTTP plumbing for the web dashboard, the JSON data route and the settings
- * API. Stateless helpers live here so src/index.ts only wires them to the
- * analyzer/config; nothing in this module touches host state directly.
+ * HTTP plumbing for the web dashboard, the JSON data route, and the settings
+ * routes. Stateless helpers live here so `src/index.ts` only wires them to the
+ * analyzer/config; nothing in this module touches settings domain rules.
  */
 import type { Host, Json } from './types.ts'
 
@@ -148,7 +148,21 @@ export function requestLang(req: Host): string | null {
   }
 }
 
-/** Parse a settings-API body: JSON first, urlencoded form as fallback. */
+/** Parse `?sinceDays=N` (0 < N <= 3650) into an epoch-ms lower bound. */
+export function parseSinceDays(req: Host, now = Date.now()): number | undefined {
+  try {
+    const rawUrl = typeof req?.url === 'string' ? req.url : ''
+    const qIndex = rawUrl.indexOf('?')
+    if (qIndex === -1) return undefined
+    const days = Number(new URLSearchParams(rawUrl.slice(qIndex + 1)).get('sinceDays'))
+    if (Number.isFinite(days) && days > 0 && days <= 3650) return now - days * 86_400_000
+  } catch {
+    // ignore malformed query strings
+  }
+  return undefined
+}
+
+/** Parse a settings-route body: JSON first, urlencoded form as fallback. */
 export async function readJsonBody(req: Host, read: (req: Host) => Promise<string> = readBody): Promise<Json> {
   const raw = await read(req)
   if (!raw) return {}
@@ -159,73 +173,45 @@ export async function readJsonBody(req: Host, read: (req: Host) => Promise<strin
   }
 }
 
-/**
- * The settings form only submits changed fields, so merge the patch over the
- * live config before checking the sum — otherwise saving a single weight
- * always fails the "positive total" gate.
- */
-export function effectiveWeightError(
-  values: Record<string, unknown>,
-  baseWeights: Record<string, unknown> = {},
-): { key: string; message: string } | null {
-  const weights: Record<string, unknown> = { ...baseWeights }
-  for (const [key, value] of Object.entries(values ?? {})) {
-    if (key.startsWith('weights.')) weights[key.slice('weights.'.length)] = value
-  }
-  const sum = ['static', 'reliability', 'effectiveness', 'efficiency'].reduce(
-    (total, dimension) => total + (Number(weights[dimension]) || 0),
-    0,
-  )
-  return sum > 0 ? null : { key: 'weights.total', message: 'weights sum must be positive' }
+export interface WebRouteSpec {
+  kind: 'exact' | 'prefix'
+  path: string
+  label: string
+  handler: (req: Host, res: Host, webServer: Host) => unknown
 }
 
-/** Current effective value for one settings key, from a config-shaped object. */
-export function settingsValue(cfg: Json, key: string): unknown {
-  const [head, leaf] = key.split('.')
-  const top = (cfg as Json)?.[head]
-  const raw = leaf ? top?.[leaf] : top
-  return raw === undefined ? null : raw
-}
-
-export interface SettingsFieldView {
-  key: string
-  label?: string
-  labelZh?: string
-  value?: unknown
-  [extra: string]: unknown
-}
-
-export interface SettingsPages {
-  board: string
-  config: string
-}
-
-/** Payload for the native config page: fields with live values + version. */
-export function buildSettingsPayload<T extends { key: string; label?: string }>(
-  fields: readonly T[],
-  fieldZh: Record<string, string>,
-  cfg: Json,
-  version: string | null,
-): {
-  fields: (T & SettingsFieldView)[]
-  values: Record<string, unknown>
-  version: string | null
-  pages: SettingsPages
-} {
-  const withValues: (T & SettingsFieldView)[] = fields.map((field) => ({
-    ...field,
-    labelZh: fieldZh[field.key] ?? field.label,
-    value: settingsValue(cfg, field.key),
-  }))
-  const dashboardPath = cfg && typeof cfg === 'object' ? (cfg as Record<string, unknown>).dashboardPath : undefined
-  const base = normalizeBasePath(dashboardPath, '/skill-eval')
-  const pages: SettingsPages = version
-    ? { board: `${base}/board/${version}`, config: `${base}/board/${version}/config` }
-    : { board: base, config: `${base}/config` }
-  return {
-    fields: withValues,
-    values: Object.fromEntries(withValues.map((field) => [field.key, settingsValue(cfg, field.key)])),
-    version,
-    pages,
+/** Register exact/prefix routes on Cordis `webServer` with isolated teardown. */
+export function registerWebRoutes(
+  ctx: Host,
+  routes: readonly WebRouteSpec[],
+  onRegistered: (routePath: string) => void,
+  onWarn: (message: string) => void,
+): void {
+  for (const route of routes) {
+    ctx.inject(['webServer'], (c: Host) => {
+      c.effect(() => {
+        let dispose: () => void
+        try {
+          dispose = c.webServer.register({
+            kind: route.kind,
+            path: route.path,
+            handler: (req: Host, res: Host) => route.handler(req, res, c.webServer),
+          })
+          onRegistered(route.path)
+        } catch (error) {
+          onWarn(
+            `${route.label} ${route.path} not registered: ${error instanceof Error ? error.message : String(error)}`,
+          )
+          return () => {}
+        }
+        return () => {
+          try {
+            dispose()
+          } catch {
+            // teardown failures must not escape into the host
+          }
+        }
+      }, `skill-eval: ${route.label}`)
+    })
   }
 }

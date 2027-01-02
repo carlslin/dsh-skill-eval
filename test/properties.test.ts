@@ -1,8 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { DEFAULT_WEIGHTS, aggregate, gradeOf, scoreSkill, staticProfile } from '../src/lib/score.ts'
+import { DEFAULT_WEIGHTS, aggregate, gradeOf, normalizeWeights, scoreSkill, staticProfile } from '../src/lib/score.ts'
 import { buildMcpAdvice, buildAdvice } from '../src/lib/advice.ts'
-import { bootstrapCI, normalizeWeights, rankingOf } from '../src/lib/report.ts'
+import { rankingOf } from '../src/lib/report.ts'
+import { bootstrapCI } from '../src/lib/stats.ts'
 
 /** Deterministic RNG for property tests: a failure is always reproducible. */
 function rng(seed: number) {

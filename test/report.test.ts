@@ -7,20 +7,18 @@ import { EventStore } from '../src/lib/store.ts'
 import { renderCatalogMarkdown, renderMcpMarkdown, renderSkillMarkdown } from '../src/lib/render.ts'
 import { runReport } from '../src/lib/tools.ts'
 import { handleSkillEvalCommand } from '../src/lib/command.ts'
-import {
-  bootstrapCI,
-  createAnalyzer,
-  modelMixOf,
-  normalizeWeights,
-  percentWeights,
-  rankingOf,
-  resolveSkillLookupAttempts,
-  resolveThresholds,
-  toolSkillConfigOf,
-} from '../src/lib/report.ts'
+import { createAnalyzer, modelMixOf, percentWeights, rankingOf } from '../src/lib/report.ts'
+import { resolveLiveSkill, resolveSkillLookupAttempts, toolSkillConfigOf } from '../src/lib/catalog.ts'
+import { bootstrapCI } from '../src/lib/stats.ts'
 import { mcpServers, runsOf } from '../src/lib/runs.ts'
 import type { Fake, Fn } from './helpers.ts'
-import { estimateCatalogTokens, staticProfile, type SkillSummary } from '../src/lib/score.ts'
+import {
+  estimateCatalogTokens,
+  normalizeWeights,
+  resolveThresholds,
+  staticProfile,
+  type SkillSummary,
+} from '../src/lib/score.ts'
 import { partial } from './helpers.ts'
 
 const SKILLS = [
@@ -2821,6 +2819,41 @@ test('report emits scoring.resamples, honors custom mcpServer thresholds, and de
     )
     assert.equal(runs.length, 1, 'duplicate via:invocation events must deduplicate in runsOf')
     assert.equal(runs[0]?.loads, 1, 'duplicate via:invocation events must count as 1 load')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('resolveLiveSkill resolves summary, definition, and catalogComplete through Cordis adapter', async () => {
+  const ctx = {
+    skills: {
+      snapshot: async () => ({
+        complete: false,
+        skills: [{ name: 'demo', description: 'Demo skill', path: '/tmp/demo/SKILL.md' }],
+      }),
+      get: async (name: string) => (name === 'demo' ? { name: 'demo', content: '# Demo\nbody' } : null),
+    },
+  }
+  const resolved = await resolveLiveSkill(ctx, 'demo')
+  assert.ok(resolved)
+  assert.equal(resolved.summary.name, 'demo')
+  assert.equal(resolved.definition.content, '# Demo\nbody')
+  assert.equal(resolved.catalogComplete, false)
+  assert.equal(await resolveLiveSkill(ctx, 'missing'), null)
+})
+
+test('createAnalyzer treats inactive-context ctx.skills getter throw as failed catalog scan', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'sev-inactive-ctx-'))
+  try {
+    const ctx = {
+      on: () => () => {},
+      get skills(): never {
+        throw new Error('cannot get required service "skills" in inactive context')
+      },
+    }
+    const report = await createAnalyzer(ctx, { dataDir: dir }).build()
+    assert.equal(report.catalog.scanStatus, 'failed')
+    assert.equal(report.catalog.complete, false)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

@@ -1643,3 +1643,28 @@ test('/skill-eval/config HTML form POST saves valid settings and rejects invalid
     assert.equal(unchanged.minSamples, 7, 'invalid form POST must not corrupt saved settings')
   })
 })
+
+test('separate apply() calls keep isolated per-instance diagnostics', async () => {
+  await withDataDir(async (dirA) => {
+    await withDataDir(async (dirB) => {
+      const a = fakeCtx()
+      const b = fakeCtx()
+      apply(a.ctx, { enabled: true, dataDir: dirA, webDashboard: true, registerReviewTool: true })
+      apply(b.ctx, { enabled: true, dataDir: dirB, webDashboard: false, registerReviewTool: false })
+
+      const toolA = a.registered.tools.find((t) => t.name === 'skill_eval_report')
+      const toolB = b.registered.tools.find((t) => t.name === 'skill_eval_report')
+      assert.ok(toolA && toolB)
+
+      const devA = JSON.parse(await toolA.execute({ view: 'dev', format: 'json' }))
+      const devB = JSON.parse(await toolB.execute({ view: 'dev', format: 'json' }))
+
+      assert.equal(devA.settingsFile, path.join(dirA, 'settings.json'))
+      assert.equal(devB.settingsFile, path.join(dirB, 'settings.json'))
+      assert.ok(devA.routes.length > 0, 'instance A should report its own registered routes')
+      assert.equal(devB.routes.length, 0, 'instance B (webDashboard:false) must not inherit instance A routes')
+      assert.ok(devA.tools.includes('skill_eval_review'))
+      assert.equal(devB.tools.includes('skill_eval_review'), false, 'instance B must not inherit instance A tools')
+    })
+  })
+})

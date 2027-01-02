@@ -4,6 +4,7 @@
  * and the review-tool leakage screen. Moved out of index.ts so the entry keeps
  * only plugin wiring; behavior is unchanged.
  */
+import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { checkInProcessReport } from './accept.ts'
 import { reviewSkillEdit } from './critic.ts'
@@ -184,7 +185,7 @@ export async function runReport(
   }
   if (view === 'dev') {
     const records = await analyzer.store.readAll()
-    const diskVersion = await import('node:fs/promises').then((fs) => fs.readFile(deps.manifestUrl(), 'utf8'))
+    const diskVersion = await readFile(deps.manifestUrl(), 'utf8')
     let parsedDiskVersion: string | null
     try {
       parsedDiskVersion = JSON.parse(diskVersion).version ?? null

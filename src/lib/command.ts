@@ -3,14 +3,15 @@
  * index.ts so the entry keeps only registration; the handler takes its
  * dependencies explicitly and returns the same `{ kind, text }` shape.
  */
+import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { checkInProcessReport } from './accept.ts'
 import { migrateProfileData, renderMigrationSummary } from './migrate.ts'
 import { acceptanceFiles, renderAcceptance, runReport, type ReportDiagnostics } from './tools.ts'
-import { SETTINGS_FILE } from './settings.ts'
+import { SETTINGS_FILE, readSetting } from './settings.ts'
 import { suggestTriggerCases } from './trigger.ts'
 import type { Analyzer } from './report.ts'
-import type { Host, Json } from './types.ts'
+import type { Host } from './types.ts'
 
 export interface CommandDeps {
   reportDir?: unknown
@@ -127,7 +128,7 @@ export async function handleSkillEvalCommand(
       const report = await analyzer.build(readOptions)
       const files = await acceptanceFiles(
         analyzer.store,
-        (file: string) => import('node:fs/promises').then((fs) => fs.readFile(file, 'utf8')),
+        (file: string) => readFile(file, 'utf8'),
         cfg.reportDir ? String(cfg.reportDir) : path.join(analyzer.store.dir, 'reports'),
       )
       // The in-process command has the live switches in hand; mirror the
@@ -150,9 +151,7 @@ export async function handleSkillEvalCommand(
         '',
       ]
       for (const field of deps.settingsKeys) {
-        const value = field
-          .split('.')
-          .reduce<unknown>((node, key) => (node == null ? undefined : (node as Json)[key]), cfg)
+        const value = readSetting(cfg, field)
         lines.push(`- \`${field}\`: **${value === undefined ? '—' : String(value)}**`)
       }
       lines.push('', '浏览器里打开 `<dashboardPath>/config` 可直接修改（保存后立即生效）。')

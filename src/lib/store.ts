@@ -622,7 +622,7 @@ const count0 = (value: unknown): number => {
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0
 }
 
-function sanitizeFeedback(value: unknown): WindowFeedback | null {
+export function sanitizeFeedback(value: unknown): WindowFeedback | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const v = value as Record<string, unknown>
   const categories: Record<string, number> = Object.create(null)
@@ -734,19 +734,28 @@ export interface FoldedSample {
  *   { t:'window', v:1, at, windowId, sessionId, skill, toolCalls, errors,
  *     errorNames[], corrections[], otherSkills[], turnEnded, truncated }
  */
-/** Latest append-only reset timestamp per skill (`t: 'reset'`). */
-export function latestResetBySkill(records: readonly StoredRecord[]): Map<string, number> {
-  const resets = new Map<string, number>()
-  for (const r of records) {
-    if (!r || r.t !== 'reset' || typeof r.skill !== 'string' || !Number.isFinite(Number(r.at))) continue
-    const at = Number(r.at)
-    const prev = resets.get(r.skill)
-    if (prev === undefined || at > prev) resets.set(r.skill, at)
-  }
-  return resets
+/** Canonical window identifier shared by recorder writes and report joins. */
+export function windowIdFor(sessionId: string, callId: unknown, via: 'invocation' | 'tool' = 'tool'): string {
+  const id = String(callId ?? '')
+  return via === 'invocation' ? `inv:${sessionId}:${id}` : `${sessionId}:${id}`
 }
 
-export function foldSamples(records: readonly StoredRecord[]) {
+export interface ActiveEventProjection {
+  resetIndex: Map<string, number>
+  excludedWindowIds: Set<string>
+  excludedWindowIdsOnly: Set<string>
+  activeLoads: StoredRecord[]
+  activeWindows: StoredRecord[]
+  latestWindowById: Map<string, StoredRecord>
+  isExcludedLoad: (record: StoredRecord, index: number) => boolean
+  isExcludedWindow: (record: StoredRecord, index: number) => boolean
+}
+
+/**
+ * Single owner of reset-marker exclusion, invocation deduplication, and
+ * latest-per-windowId projection across foldSamples, turnLoads, and runsOf.
+ */
+export function projectActiveEvents(records: readonly StoredRecord[]): ActiveEventProjection {
   // Reset markers are append-only ledger entries: use their position in the
   // record stream, not their timestamp, so a load written earlier in the same
   // millisecond is still excluded while later loads survive.
@@ -758,27 +767,89 @@ export function foldSamples(records: readonly StoredRecord[]) {
     }
     resetIndex.set(record.skill, index)
   }
-  const byWindow = new Map<string, StoredRecord>()
-  for (const r of records) {
-    if (r && r.t === 'window' && typeof r.windowId === 'string') byWindow.set(r.windowId, r)
+
+  // Windows belonging to a load that a later reset excludes must stay out even
+  // if the window record itself is re-persisted after the reset marker (late
+  // feedback or turn-end updates append a newer record for the same windowId).
+  const excludedWindowIds = new Set<string>()
+  const excludedWindowIdsOnly = new Set<string>()
+  for (let index = 0; index < records.length; index += 1) {
+    const record = records[index]
+    if (!record || record.t !== 'skill' || typeof record.skill !== 'string') continue
+    const resetAt = resetIndex.get(record.skill)
+    if (resetAt === undefined || index >= resetAt) continue
+    if (typeof record.windowId === 'string' && record.windowId.length > 0) {
+      excludedWindowIds.add(`${record.skill}\u0000${record.windowId}`)
+      excludedWindowIdsOnly.add(record.windowId)
+    }
   }
-  const bySkill = new Map<string, { skill: string; samples: FoldedSample[]; firstAt: number; lastAt: number }>()
+
+  const isExcludedLoad = (record: StoredRecord, index: number): boolean => {
+    if (typeof record.skill !== 'string') return false
+    const resetAt = resetIndex.get(record.skill)
+    return resetAt !== undefined && index < resetAt
+  }
+
+  const isExcludedWindow = (record: StoredRecord, index: number): boolean => {
+    if (typeof record.windowId === 'string') {
+      const excluded =
+        typeof record.skill === 'string'
+          ? excludedWindowIds.has(`${record.skill}\u0000${record.windowId}`)
+          : excludedWindowIdsOnly.has(record.windowId)
+      if (excluded) return true
+    }
+    if (typeof record.skill === 'string') {
+      const resetAt = resetIndex.get(record.skill)
+      if (resetAt !== undefined && index < resetAt) return true
+    }
+    return false
+  }
+
+  const activeLoads: StoredRecord[] = []
+  const activeWindows: StoredRecord[] = []
+  const latestWindowById = new Map<string, StoredRecord>()
   // A hot reload drops the recorder's in-memory invocation dedupe, so the same
   // injected /skill-name message can be recorded twice. Collapse it here on
   // the durable read path (same session + message id + invocation origin).
   const seenInvocations = new Set<string>()
+
   for (let index = 0; index < records.length; index += 1) {
-    const r = records[index]
-    if (!r || r.t !== 'skill' || typeof r.skill !== 'string') continue
-    const resetAt = resetIndex.get(r.skill)
-    if (resetAt !== undefined && index < resetAt) continue
-    if (r.via === 'invocation') {
-      const key = `${r.sessionId ?? ''}|${r.callId ?? ''}`
-      if (seenInvocations.has(key)) continue
-      seenInvocations.add(key)
+    const record = records[index]
+    if (!record || typeof record !== 'object') continue
+    if (record.t === 'skill') {
+      if (isExcludedLoad(record, index)) continue
+      if (record.via === 'invocation') {
+        const key = `${record.sessionId ?? ''}|${record.callId ?? ''}`
+        if (seenInvocations.has(key)) continue
+        seenInvocations.add(key)
+      }
+      activeLoads.push(record)
+    } else if (record.t === 'window') {
+      if (typeof record.windowId === 'string') latestWindowById.set(record.windowId, record)
+      if (isExcludedWindow(record, index)) continue
+      activeWindows.push(record)
     }
+  }
+
+  return {
+    resetIndex,
+    excludedWindowIds,
+    excludedWindowIdsOnly,
+    activeLoads,
+    activeWindows,
+    latestWindowById,
+    isExcludedLoad,
+    isExcludedWindow,
+  }
+}
+
+export function foldSamples(records: readonly StoredRecord[]) {
+  const { activeLoads, latestWindowById } = projectActiveEvents(records)
+  const bySkill = new Map<string, { skill: string; samples: FoldedSample[]; firstAt: number; lastAt: number }>()
+  for (const r of activeLoads) {
+    if (typeof r.skill !== 'string') continue
     const entry = bySkill.get(r.skill) ?? { skill: r.skill, samples: [], firstAt: r.at, lastAt: r.at }
-    const window = r.windowId ? byWindow.get(r.windowId) : undefined
+    const window = r.windowId ? latestWindowById.get(r.windowId) : undefined
     // Cross-skill windowId collision (invocation id vs tool callId) must not
     // attach another skill's window: drop the join on mismatch.
     const joined = window && typeof window.skill === 'string' && window.skill !== r.skill ? undefined : window

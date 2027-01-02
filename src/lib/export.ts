@@ -1,16 +1,11 @@
 import type { Report } from './report.ts'
+import { producedOutcomeCount } from './score.ts'
 
 /** One flat row per skill, suitable for CSV or spreadsheet import. */
 export function reportRows(report: Report): Array<Record<string, string | number | null>> {
   return (report.skills ?? []).map((entry) => {
     const stats = entry.stats
-    const outcomes = stats.outcomes ?? {}
-    const produced =
-      (outcomes.deliverables ?? 0) +
-      (outcomes.workspaceChanges ?? 0) +
-      (outcomes.jobsSettled ?? 0) +
-      (outcomes.tasksCompleted ?? 0) +
-      (outcomes.workflowRuns ?? 0)
+    const produced = producedOutcomeCount(stats.outcomes)
     const impact = entry.editImpact
     return {
       skill: entry.skill,

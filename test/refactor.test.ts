@@ -4,26 +4,25 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { EDIT_DIMENSIONS as DIMENSIONS } from '../src/lib/dimensions.ts'
-import { EDIT_DIMENSIONS as DIMENSIONS_REEXPORT } from '../src/lib/report.ts'
 import { bootstrapCI } from '../src/lib/stats.ts'
 import { mcpServers, runsOf, scoreRun, turnLoads } from '../src/lib/runs.ts'
 import { manifestUrl, packageVersion, PLUGIN_VERSION } from '../src/lib/version.ts'
-import {
-  buildSettingsPayload,
-  createOriginGate,
-  effectiveWeightError,
-  normalizeBasePath,
-  requestLang,
-} from '../src/lib/http.ts'
+import { createOriginGate, normalizeBasePath, requestLang } from '../src/lib/http.ts'
 import { parseSkillEvalInput } from '../src/lib/command.ts'
 import { VIEWS, acceptanceFiles, renderAcceptance } from '../src/lib/tools.ts'
-import { normalizeSettings, SETTINGS_FIELDS, SETTINGS_GROUPS } from '../src/lib/settings.ts'
+import {
+  buildSettingsPayload,
+  effectiveWeightError,
+  normalizeSettings,
+  SETTINGS_FIELDS,
+  SETTINGS_GROUPS,
+} from '../src/lib/settings.ts'
 import { aggregate } from '../src/lib/score.ts'
 import { EventStore } from '../src/lib/store.ts'
 import { createRecorder } from '../src/lib/recorder.ts'
 import type { Fn } from './helpers.ts'
 
-test('dimensions leaf module matches the report re-export', () => {
+test('dimensions leaf module lists the canonical edit dimensions', () => {
   assert.deepEqual([...DIMENSIONS].sort(), [
     'effectiveness',
     'efficiency',
@@ -33,7 +32,6 @@ test('dimensions leaf module matches the report re-export', () => {
     'security',
     'static',
   ])
-  assert.deepEqual(DIMENSIONS_REEXPORT, DIMENSIONS)
 })
 
 test('stats.bootstrapCI brackets the mean and is deterministic', () => {

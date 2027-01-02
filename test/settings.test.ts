@@ -5,6 +5,10 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import {
   applySettings,
+  buildSettingsPayload,
+  commitSettings,
+  effectiveWeightError,
+  FIELD_ZH,
   loadSettings,
   loadSettingsSync,
   normalizeSettings,
@@ -18,7 +22,6 @@ import {
   UNIT_ZH,
   unitLabel,
 } from '../src/lib/settings.ts'
-import { effectiveWeightError } from '../src/lib/http.ts'
 
 test('submitted values are validated against the field bounds', () => {
   const { values, errors } = normalizeSettings({
@@ -442,4 +445,49 @@ test('normalizeSettings rejects non-integer values for integer count fields', ()
   const { errors } = normalizeSettings({ minSamples: 1.5, ciResamples: 19.5 })
   const keys = errors.map((item) => item.key).sort()
   assert.deepEqual(keys, ['ciResamples', 'minSamples'])
+})
+
+test('SETTINGS_FIELDS carries canonical defaults and commitSettings validates and persists atomically', async () => {
+  for (const field of SETTINGS_FIELDS) {
+    assert.notEqual(field.default, undefined, `field ${field.key} must ship a default value`)
+  }
+  const dir = await mkdtemp(path.join(tmpdir(), 'sev-commit-settings-'))
+  try {
+    const config: Record<string, unknown> = {
+      weights: { static: 30, reliability: 25, effectiveness: 30, efficiency: 15 },
+      thresholds: { excellent: 90, good: 80, pass: 70 },
+      minSamples: 3,
+    }
+    const payload = buildSettingsPayload(SETTINGS_FIELDS, FIELD_ZH, config, '1.30.0')
+    assert.equal(payload.fields.find((f) => f.key === 'minSamples')?.default, 3)
+
+    let appliedCalls = 0
+    const bad = await commitSettings({
+      settingsDir: dir,
+      input: { 'weights.static': 0, 'weights.reliability': 0, 'weights.effectiveness': 0, 'weights.efficiency': 0 },
+      config,
+      onApplied: () => {
+        appliedCalls += 1
+      },
+    })
+    assert.equal(bad.saved, false)
+    assert.equal(appliedCalls, 0)
+    assert.equal(bad.errors[0]?.key, 'weights.total')
+
+    const ok = await commitSettings({
+      settingsDir: dir,
+      input: { minSamples: 6 },
+      config,
+      onApplied: () => {
+        appliedCalls += 1
+      },
+    })
+    assert.equal(ok.saved, true)
+    assert.equal(appliedCalls, 1)
+    assert.equal(config.minSamples, 6)
+    const persisted = JSON.parse(await readFile(path.join(dir, 'settings.json'), 'utf8'))
+    assert.equal(persisted.minSamples, 6)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })

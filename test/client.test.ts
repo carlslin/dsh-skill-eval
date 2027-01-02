@@ -1417,6 +1417,7 @@ test('the native Chinese settings form localizes boards and calls units', async 
         labelZh: '窗口证据上限（调用数）',
         type: 'number',
         unit: 'calls',
+        unitZh: '次调用',
         value: 12,
       },
       {
@@ -1425,6 +1426,7 @@ test('the native Chinese settings form localizes boards and calls units', async 
         labelZh: '看板保留数',
         type: 'number',
         unit: 'boards',
+        unitZh: '块看板',
         value: 50,
       },
     ],
@@ -2150,6 +2152,47 @@ test('ReportOverlay header buttons carry icons and disable copy without data', a
     assert.ok(copy?.querySelector('svg[aria-hidden="true"]'), 'overlay copy has icon')
     assert.ok(copy?.classList.contains('sev-btn--primary'), 'overlay copy uses primary style')
     assert.equal((copy as HTMLButtonElement)?.disabled, true, 'overlay copy disabled before data loads')
+  } finally {
+    await act(async () => {
+      root.unmount()
+    })
+  }
+})
+
+test('ReportOverlay refresh button reloads fresh report data on click', async () => {
+  const refreshedReport = {
+    ...REPORT,
+    skills: [{ ...REPORT.skills[0], skill: 'refreshed-skill' }],
+  }
+  const { window, registrations, fetched, React } = await mountClient({
+    popup: true,
+    reportSequence: [REPORT, refreshedReport],
+  })
+  const Footer = registrations.find((item) => item.registration.name === 'sidebar.footer.action').Component
+  const Overlay = registrations.find((item) => item.registration.name === 'shell.overlay').Component
+  const { host, root } = createHost(window)
+  try {
+    await act(async () => {
+      root.render(React.createElement(React.Fragment, null, React.createElement(Footer), React.createElement(Overlay)))
+    })
+    const opener = host.querySelector('button.sev-btn')
+    assert.ok(opener)
+    await act(async () => {
+      opener.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    })
+    const dialog = host.querySelector('[role="dialog"]')
+    assert.ok(dialog)
+    await waitFor(() => fetched.length >= 1 && (dialog.textContent || '').includes('pdf-tools'))
+    const refresh = [...dialog.querySelectorAll('.sev-head-actions button')].find((n) =>
+      (n.textContent || '').includes('刷新'),
+    ) as HTMLButtonElement | undefined
+    assert.ok(refresh, 'overlay refresh button present')
+    const beforeCount = fetched.length
+    await act(async () => {
+      refresh.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    })
+    await waitFor(() => fetched.length > beforeCount && (dialog.textContent || '').includes('refreshed-skill'))
+    assert.match(String(fetched.at(-1)), /^\/skill-eval\/data\/[\d.]+$/)
   } finally {
     await act(async () => {
       root.unmount()
@@ -3431,4 +3474,64 @@ test('modelFilter clears when report shrinks to fewer than two models', async ()
   await act(async () => {
     root.unmount()
   })
+})
+
+test('exportCsvFromReport neutralizes spreadsheet formula injection prefixes', async () => {
+  const maliciousReport = {
+    ...REPORT,
+    skills: [
+      {
+        ...REPORT.skills[0],
+        skill: "=CMD|'/C calc'!A0",
+      },
+      {
+        ...REPORT.skills[0],
+        skill: '+evil',
+      },
+    ],
+  }
+  const { window, registrations, React } = await mountClient({
+    fetch: () => Promise.resolve(jsonResponse(maliciousReport)),
+  })
+  let capturedCsv = ''
+  const origBlob = globalThis.Blob
+  const origCreateObjectURL = globalThis.URL.createObjectURL
+  const origRevokeObjectURL = globalThis.URL.revokeObjectURL
+  globalThis.Blob = class extends origBlob {
+    constructor(parts?: BlobPart[], options?: BlobPropertyBag) {
+      super(parts, options)
+      capturedCsv = (parts || []).map((p) => String(p)).join('')
+    }
+  }
+  globalThis.URL.createObjectURL = () => 'blob:mock-csv'
+  globalThis.URL.revokeObjectURL = () => {}
+  const origClick = window.HTMLAnchorElement.prototype.click
+  window.HTMLAnchorElement.prototype.click = () => {}
+  try {
+    const Panel = registrations.find((item) => item.registration.name === 'main').Component
+    const { host, root } = createHost(window)
+    await act(async () => {
+      root.render(React.createElement(Panel))
+    })
+    assert.ok(await waitFor(() => host.textContent?.includes('=CMD') ?? false, 500))
+    const csvBtn = [...host.querySelectorAll('button')].find((b) => /CSV/i.test(b.textContent || ''))
+    assert.ok(csvBtn, 'CSV export button exists')
+    await act(async () => {
+      csvBtn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    })
+    assert.match(
+      capturedCsv,
+      /"'=CMD\|'\/C calc'!A0"|^'=CMD/m,
+      'formula prefix = must be neutralized with leading quote',
+    )
+    assert.match(capturedCsv, /^'\+evil,/m, 'formula prefix + must be neutralized with leading quote')
+    await act(async () => {
+      root.unmount()
+    })
+  } finally {
+    window.HTMLAnchorElement.prototype.click = origClick
+    globalThis.Blob = origBlob
+    globalThis.URL.createObjectURL = origCreateObjectURL
+    globalThis.URL.revokeObjectURL = origRevokeObjectURL
+  }
 })

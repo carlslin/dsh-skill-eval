@@ -1,9 +1,6 @@
 function ReportOverlay() {
   const state = useStore()
   const { lang, t } = useLang()
-  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
-  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const mounted = useRef(true)
   const dialogRef = useRef<HTMLDivElement | null>(null)
   const openerRef = useRef<Element | null>(null)
 
@@ -29,40 +26,7 @@ function ReportOverlay() {
     }
   }, [state.open])
 
-  const trapTab = (event: import('react').KeyboardEvent) => {
-    if (event.key !== 'Tab') return
-    const root = dialogRef.current
-    if (!root) return
-    const nodes = [...root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)].filter(
-      (node) =>
-        node.tabIndex >= 0 &&
-        !(node as HTMLButtonElement).disabled &&
-        !node.hidden &&
-        !node.closest('[hidden]') &&
-        (typeof getComputedStyle !== 'function' ||
-          (getComputedStyle(node).display !== 'none' && getComputedStyle(node).visibility !== 'hidden')),
-    )
-    if (nodes.length === 0) {
-      event.preventDefault()
-      root.focus()
-      return
-    }
-    const first = nodes[0]
-    const last = nodes[nodes.length - 1]
-    const active = document.activeElement
-    if (!root.contains(active) || active === root) {
-      event.preventDefault()
-      ;(event.shiftKey ? last : first).focus()
-      return
-    }
-    if (event.shiftKey && active === first) {
-      event.preventDefault()
-      last.focus()
-    } else if (!event.shiftKey && active === last) {
-      event.preventDefault()
-      first.focus()
-    }
-  }
+  const trapTab = (event: import('react').KeyboardEvent) => trapDialogFocus(event, dialogRef.current)
 
   useEffect(() => {
     if (!state.open) return undefined
@@ -85,22 +49,7 @@ function ReportOverlay() {
     }
   }, [state.open])
 
-  useEffect(
-    () => () => {
-      mounted.current = false
-      if (copyTimer.current) clearTimeout(copyTimer.current)
-    },
-    [],
-  )
-
-  const copy = async () => {
-    const text = buildMarkdown(state.data, lang)
-    const ok = await copyText(text)
-    if (!mounted.current) return
-    setCopyState(ok ? 'copied' : 'failed')
-    if (copyTimer.current) clearTimeout(copyTimer.current)
-    copyTimer.current = setTimeout(() => setCopyState('idle'), 1500)
-  }
+  const { state: copyState, copy } = useCopyFeedback(() => buildMarkdown(state.data, lang), 1500)
 
   const data = state.data
   const skills = data && Array.isArray(data.skills) ? data.skills : []
@@ -139,46 +88,20 @@ function ReportOverlay() {
                 { className: 'sev-head-text' },
                 h('div', { className: 'sev-title' }, t.title),
                 h('div', { className: 'sev-sub' }, t.subtitle),
-                h(
-                  'div',
-                  { className: 'sev-tabs', role: 'tablist' },
-                  (['skills', 'steps', 'runs', 'mcp', 'dev'] as ReportView[]).map((view) =>
-                    h(
-                      'button',
-                      {
-                        key: view,
-                        type: 'button',
-                        role: 'tab',
-                        id: 'sev-overlay-tab-' + view,
-                        'aria-controls': 'sev-overlay-view',
-                        'aria-selected': state.view === view,
-                        tabIndex: state.view === view ? 0 : -1,
-                        className: 'sev-tab' + (state.view === view ? ' sev-tab--on' : ''),
-                        onClick: () => setView(view),
-                        onKeyDown: (event: import('react').KeyboardEvent) => {
-                          if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return
-                          event.preventDefault()
-                          const views: ReportView[] = ['skills', 'steps', 'runs', 'mcp', 'dev']
-                          const index = views.indexOf(view)
-                          const next =
-                            views[(index + (event.key === 'ArrowRight' ? 1 : views.length - 1)) % views.length]
-                          setView(next)
-                          const target =
-                            typeof document !== 'undefined' ? document.getElementById('sev-overlay-tab-' + next) : null
-                          if (target) target.focus()
-                        },
-                      },
-                      t.tabs[view],
-                    ),
-                  ),
-                ),
+                h(TabList, {
+                  idPrefix: 'sev-overlay-tab-',
+                  controlsId: 'sev-overlay-view',
+                  active: state.view,
+                  onSelect: setView,
+                  t,
+                }),
               ),
               h(
                 'div',
                 { className: 'sev-head-actions' },
                 h(
                   'button',
-                  { type: 'button', className: 'sev-btn', onClick: load, disabled: state.loading },
+                  { type: 'button', className: 'sev-btn', onClick: () => load(), disabled: state.loading },
                   h(RefreshIcon, { size: 13 }),
                   t.refresh,
                 ),

@@ -4,6 +4,7 @@ import { appendFile, chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, utimes,
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { EventStore, foldSamples, withFileLock } from '../src/lib/store.ts'
+import { runsOf, turnLoads } from '../src/lib/runs.ts'
 
 async function withStore<T>(
   fn: (store: EventStore, dir: string) => Promise<T>,
@@ -518,4 +519,55 @@ test('rememberOwnAppend clears cache when post-append file metadata disagrees', 
       'post-append mismatch must invalidate cache so external record is not hidden',
     )
   })
+})
+
+test('foldSamples, turnLoads, and runsOf agree on invocation dedupe key and reset exclusion', () => {
+  const records = [
+    {
+      t: 'skill',
+      at: 1,
+      sessionId: 's1',
+      callId: 'c-old',
+      skill: 'alpha',
+      via: 'invocation',
+      turn: 1,
+      ok: true,
+      windowId: 'inv:s1:c-old',
+    },
+    { t: 'reset', at: 2, skill: 'alpha' },
+    { t: 'window', at: 3, sessionId: 's1', skill: 'alpha', windowId: 'inv:s1:c-old', toolCalls: 2, errors: 0 },
+    {
+      t: 'skill',
+      at: 10,
+      sessionId: 's1',
+      callId: 'dup-1',
+      skill: 'alpha',
+      via: 'invocation',
+      turn: 2,
+      ok: true,
+      windowId: 'inv:s1:dup-1',
+    },
+    {
+      t: 'skill',
+      at: 11,
+      sessionId: 's1',
+      callId: 'dup-1',
+      skill: 'alpha-alias',
+      via: 'invocation',
+      turn: 2,
+      ok: true,
+      windowId: 'inv:s1:dup-1',
+    },
+    { t: 'window', at: 12, sessionId: 's1', skill: 'alpha', windowId: 'inv:s1:dup-1', toolCalls: 1, errors: 0 },
+  ]
+  const folded = foldSamples(records)
+  const foldedLoads = folded.reduce((sum, g) => sum + g.samples.length, 0)
+  const turns = turnLoads(records)
+  const turnSkills = turns.reduce((sum, t) => sum + t.skills.length, 0)
+  const runs = runsOf(records, new Map(), { excellent: 90, good: 80, pass: 70 }, 3, 0)
+
+  assert.equal(foldedLoads, 1, 'foldSamples keeps only the first invocation for (sessionId, callId)')
+  assert.equal(turnSkills, 1, 'turnLoads agrees with foldSamples on invocation dedupe')
+  assert.equal(runs[0]?.loads, 1, 'runsOf must agree with foldSamples on invocation dedupe key')
+  assert.equal(runs[0]?.closed, 1, 'runsOf excludes windows belonging to pre-reset loads')
 })

@@ -15,6 +15,8 @@ import {
   displayBaseUrl,
   expectedVersion,
   httpGet,
+  httpGetJson,
+  isUnreachableError,
   readPackageManifest,
   resolveBaseUrl,
   sanitizeErrorText,
@@ -68,11 +70,6 @@ function errorDetail(error: unknown): string {
   return sanitizeErrorText(error instanceof Error ? error.message : String(error))
 }
 
-function unreachableError(error: unknown): boolean {
-  if (error && typeof error === 'object' && (error as { unreachable?: unknown }).unreachable === true) return true
-  return /fetch failed|ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|ETIMEDOUT|network timeout/i.test(errorDetail(error))
-}
-
 const get = (pathname: string, expectType: string) => httpGet(base, pathname, { expectType })
 
 // 1. the generation alias and the JSON contract
@@ -80,8 +77,7 @@ let report: Json = null
 let settingsValues: Json = null
 let hostUnreachable = false
 try {
-  const { body } = await get(`${dashboard}/data/${version}`, 'application/json')
-  report = JSON.parse(body)
+  report = await httpGetJson(base, `${dashboard}/data/${version}`)
   const keys = ['scoring', 'skills', 'totals', 'turnLoads', 'edits', 'validity', 'mcpServers', 'runs']
   const missing = keys.filter((key) => !(key in report))
   add(
@@ -90,15 +86,14 @@ try {
     missing.length === 0 ? `data/${version} → JSON with ${keys.length} keys` : `missing ${missing.join(', ')}`,
   )
 } catch (error) {
-  const unreachable = unreachableError(error)
+  const unreachable = isUnreachableError(error)
   if (unreachable) hostUnreachable = true
   add('versioned-json', false, errorDetail(error), { unreachable })
 }
 
 // 2. settings API: fields + effective values
 try {
-  const { body } = await get(`${dashboard}/settings/${version}`, 'application/json')
-  const payload = JSON.parse(body)
+  const payload = await httpGetJson(base, `${dashboard}/settings/${version}`)
   settingsValues = payload?.values ?? null
   const fields = Array.isArray(payload.fields) ? payload.fields.length : 0
   const hasWeights = payload.values && typeof payload.values['weights.static'] !== 'undefined'
@@ -108,7 +103,7 @@ try {
     `${fields} field(s), weights.static=${payload.values?.['weights.static']}`,
   )
 } catch (error) {
-  add('settings-api', false, errorDetail(error), { unreachable: unreachableError(error) })
+  add('settings-api', false, errorDetail(error), { unreachable: isUnreachableError(error) })
 }
 
 // 3. the board HTML carries the reporting sections
@@ -124,7 +119,7 @@ try {
   )
   add('board-sections', sections.length >= 3, `found ${sections.length}/4: ${sections.join(', ')}`)
 } catch (error) {
-  add('board-sections', false, errorDetail(error), { unreachable: unreachableError(error) })
+  add('board-sections', false, errorDetail(error), { unreachable: isUnreachableError(error) })
 }
 
 // 4. the settings page renders the fields
@@ -140,7 +135,7 @@ try {
   )
   add('config-page', fields.length === 4, `found ${fields.length}/4 field(s)`)
 } catch (error) {
-  add('config-page', false, errorDetail(error), { unreachable: unreachableError(error) })
+  add('config-page', false, errorDetail(error), { unreachable: isUnreachableError(error) })
 }
 
 // 5. per-turn boards on disk (only meaningful when the generation is live)
@@ -160,7 +155,7 @@ try {
     add('turn-boards', true, `${turns.length} board(s), newest ${turns.sort().at(-1)}`)
   }
 } catch (error) {
-  add('turn-boards', false, errorDetail(error), { unreachable: hostUnreachable || unreachableError(error) })
+  add('turn-boards', false, errorDetail(error), { unreachable: hostUnreachable || isUnreachableError(error) })
 }
 
 // 6. the report contract itself: both aliases agree and the numbers are sane
@@ -181,7 +176,7 @@ try {
     `canonical=versioned:${sameLoads}, shape:${sameShape}, weights sum ${sum}, ${withCi}/${scored} skill(s) with a 95% interval`,
   )
 } catch (error) {
-  add('report-contract', false, errorDetail(error), { unreachable: hostUnreachable || unreachableError(error) })
+  add('report-contract', false, errorDetail(error), { unreachable: hostUnreachable || isUnreachableError(error) })
 }
 
 // 7. snapshots on disk for the data dir the host reports

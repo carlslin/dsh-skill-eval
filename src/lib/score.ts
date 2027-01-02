@@ -11,10 +11,10 @@
  * Nothing is copied: every signal below is derived from live DSH runtime
  * telemetry that those static-first tools cannot observe.
  */
-import { hashHex, mulberry32 } from './random.ts'
+import { hashHex } from './random.ts'
 import { classifySkillModality, type SkillModality } from './modality.ts'
 import { scanSkillText, type SecurityReport } from './security.ts'
-import type { Interval, Sample, Thresholds, WindowRecord, Weights } from './types.ts'
+import type { Sample, Thresholds, WindowRecord, Weights } from './types.ts'
 
 export const DEFAULT_WEIGHTS = Object.freeze({
   static: 0.3,
@@ -484,17 +484,43 @@ export function staticProfile(
  *   } | null
  * }
  */
-export function hasProducedOutcome(w: WindowRecord | null | undefined): boolean {
-  const o = w?.outcomes
-  if (!o) return false
+/** Total positive durable outcome events observed in a window or aggregate. */
+export function producedOutcomeCount(
+  outcomes: Partial<NonNullable<WindowRecord['outcomes']>> | null | undefined,
+): number {
+  if (!outcomes || typeof outcomes !== 'object') return 0
   return (
-    (Number(o.deliverables) || 0) +
-      (Number(o.workspaceChanges) || 0) +
-      (Number(o.jobsSettled) || 0) +
-      (Number(o.tasksCompleted) || 0) +
-      (Number(o.workflowRuns) || 0) >
-    0
+    nonNegFinite(outcomes.deliverables) +
+    nonNegFinite(outcomes.workspaceChanges) +
+    nonNegFinite(outcomes.jobsSettled) +
+    nonNegFinite(outcomes.tasksCompleted) +
+    nonNegFinite(outcomes.workflowRuns)
   )
+}
+
+export function hasProducedOutcome(w: WindowRecord | null | undefined): boolean {
+  return producedOutcomeCount(w?.outcomes) > 0
+}
+
+/** Advisory and format skills legitimately complete without tool calls. */
+export function isExemptModality(modality: unknown): boolean {
+  return modality === 'advisory' || modality === 'format'
+}
+
+/**
+ * Abandonment is judged on root windows only (subagent runs excluded, evicted
+ * windows censored). Shared by aggregate() and advice.ts noise-floor gating.
+ */
+export function abandonEligibleWindows(windows: readonly (WindowRecord | null | undefined)[]): WindowRecord[] {
+  const present = windows.filter((w): w is WindowRecord => Boolean(w))
+  const roots = present.filter((w) => w.origin !== 'subagent')
+  return (roots.length > 0 ? roots : present).filter((w) => w.closeReason !== 'evicted')
+}
+
+/** Canonical provider/model attribution key for aggregation and breakdown. */
+export function modelKeyOf(model: WindowRecord['model'] | null | undefined): string {
+  if (!model || typeof model !== 'object') return 'unknown'
+  return [model.provider, model.model].filter((x) => typeof x === 'string' && x).join('/') || 'unknown'
 }
 
 export function aggregate(samples: unknown, options: { cacheReadWeight?: number } = {}) {
@@ -504,30 +530,23 @@ export function aggregate(samples: unknown, options: { cacheReadWeight?: number 
   const closed = safe.filter((s) => s.window)
   const windows = closed.map((s) => s.window as WindowRecord)
 
-  const count = (value: unknown) => {
-    const n = Number(value)
-    return Number.isFinite(n) && n > 0 ? n : 0
-  }
-  const toolCalls = windows.reduce((a, w) => a + count(w.toolCalls), 0)
-  const errors = windows.reduce((a, w) => a + count(w.errors), 0)
+  const toolCalls = windows.reduce((a, w) => a + nonNegFinite(w.toolCalls), 0)
+  const errors = windows.reduce((a, w) => a + nonNegFinite(w.errors), 0)
   const withCorrection = windows.filter((w) => (Array.isArray(w.corrections) ? w.corrections.length : 0) > 0).length
   const withSibling = windows.filter((w) => (Array.isArray(w.otherSkills) ? w.otherSkills.length : 0) > 0).length
-  // A subagent that loads a skill and finishes immediately is not the same
-  // failure as a root session dropping a skill: judge abandonment on root runs.
-  const rootWindows = windows.filter((w) => w.origin !== 'subagent')
   // A window force-closed for memory reasons is censored, not abandoned: it
   // must not turn "we ran out of tracked sessions" into an effectiveness claim.
-  const abandonBase = (rootWindows.length > 0 ? rootWindows : windows).filter((w) => w.closeReason !== 'evicted')
+  const abandonBase = abandonEligibleWindows(windows)
   // A window that produced a deliverable, a workspace change, a settled job or
   // a completed task is not "abandoned" just because it used no tool calls.
   const abandonedRoot = abandonBase.filter((w) => {
-    if (count(w.toolCalls) > 0) return false
+    if (nonNegFinite(w.toolCalls) > 0) return false
     return !hasProducedOutcome(w)
   }).length
 
-  const withLoopError = windows.filter((w) => count(w.loopErrors) > 0).length
-  const loopErrors = windows.reduce((a, w) => a + count(w.loopErrors), 0)
-  const llmRetries = windows.reduce((a, w) => a + count(w.llmRetries), 0)
+  const withLoopError = windows.filter((w) => nonNegFinite(w.loopErrors) > 0).length
+  const loopErrors = windows.reduce((a, w) => a + nonNegFinite(w.loopErrors), 0)
+  const llmRetries = windows.reduce((a, w) => a + nonNegFinite(w.llmRetries), 0)
   const loopErrorNames: Record<string, number> = Object.create(null)
   for (const w of windows) {
     if (typeof w.lastLoopError === 'string' && w.lastLoopError) {
@@ -555,9 +574,9 @@ export function aggregate(samples: unknown, options: { cacheReadWeight?: number 
         mcp[server] = { calls: 0, errors: 0, ms: 0, windows: 0, samples: [], tools: Object.create(null) }
       }
       const entry = mcp[server]
-      entry.calls += count(bucket.calls)
-      entry.errors += count(bucket.errors)
-      entry.ms += count(bucket.ms)
+      entry.calls += nonNegFinite(bucket.calls)
+      entry.errors += nonNegFinite(bucket.errors)
+      entry.ms += nonNegFinite(bucket.ms)
       entry.windows += 1
       if (Array.isArray(bucket.samples)) {
         for (const sample of bucket.samples) {
@@ -567,9 +586,9 @@ export function aggregate(samples: unknown, options: { cacheReadWeight?: number 
       for (const [tool, stats] of Object.entries(bucket.tools ?? {})) {
         if (!stats || typeof stats !== 'object' || Array.isArray(stats)) continue
         const t = Object.hasOwn(entry.tools, tool) ? entry.tools[tool] : { calls: 0, errors: 0, ms: 0, samples: [] }
-        t.calls += count(stats.calls)
-        t.errors += count(stats.errors)
-        t.ms = (t.ms ?? 0) + count(stats.ms)
+        t.calls += nonNegFinite(stats.calls)
+        t.errors += nonNegFinite(stats.errors)
+        t.ms = (t.ms ?? 0) + nonNegFinite(stats.ms)
         if (Array.isArray(stats.samples)) {
           for (const sample of stats.samples) {
             if (typeof sample === 'number' && t.samples.length < 60) t.samples.push(sample)
@@ -672,7 +691,7 @@ export function aggregate(samples: unknown, options: { cacheReadWeight?: number 
     }
     const m = w.model
     if (m && typeof m === 'object') {
-      const modelKey = [m.provider, m.model].filter((x) => typeof x === 'string' && x).join('/') || 'unknown'
+      const modelKey = modelKeyOf(m)
       models[modelKey] = (models[modelKey] ?? 0) + 1
       if (typeof m.preset === 'string' && m.preset) presets[m.preset] = (presets[m.preset] ?? 0) + 1
     }
@@ -756,8 +775,7 @@ function effectivenessScore(stats: Stats, modality: SkillModality): number | nul
   if (stats.feedbackTotal > 0) score -= 50 * (stats.feedbackNegativeRate ?? 0)
   else score -= 45 * (stats.correctionRate ?? 0)
   // Answering without tools is the expected path for advisory/format skills, not abandonment.
-  const exempt = modality === 'advisory' || modality === 'format'
-  if (!exempt) score -= 25 * (stats.abandonRate ?? 0)
+  if (!isExemptModality(modality)) score -= 25 * (stats.abandonRate ?? 0)
   score -= 20 * (stats.siblingRate ?? 0)
   score -= 10 * clamp(stats.errRate ?? 0, 0, 1)
   // Deliverables, workspace changes, settled jobs and completed team tasks are
@@ -771,7 +789,7 @@ function efficiencyScore(stats: Stats, tokenBudgetPerLoad = 20000, modality: Ski
   let score = 100
   const calls = stats.avgCalls ?? 0
   if (calls > 8) score -= Math.min(40, (calls - 8) * 6)
-  if (calls < 1 && modality !== 'advisory' && modality !== 'format') score -= 15
+  if (calls < 1 && !isExemptModality(modality)) score -= 15
   const ms = stats.p50LoadMs
   if (ms !== null && Number.isFinite(ms) && ms > 2000) score -= Math.min(30, (ms - 2000) / 100)
   // Measured billable tokens per load: double the budget costs 30 points.
@@ -845,70 +863,6 @@ export function scoreSkill({
     effectiveWeights: used,
     coverage: round(weightSum, 2),
   }
-}
-
-/**
- * Bootstrap interval for a call-weighted rate. Advice reports "X% of the tool
- * calls inside the window failed", so its noise floor must resample calls, not
- * the fraction of windows that contain any error: one severe window can
- * otherwise be gated away by nine clean one-call windows.
- */
-export function bootstrapCallRate(
-  windows: unknown,
-  options: { resamples?: number; seed?: number } = {},
-): Interval | null {
-  const rows: WindowRecord[] = Array.isArray(windows) ? windows.filter(Boolean) : []
-  const resamples = finiteOr(options.resamples, 400)
-  if (rows.length < 2 || resamples <= 0) return null
-  const totalCalls = rows.reduce((sum, w) => sum + (Number(w.toolCalls) || 0), 0)
-  const totalErrors = rows.reduce((sum, w) => sum + (Number(w.errors) || 0), 0)
-  if (!(totalCalls > 0)) return null
-  const random = mulberry32(finiteOr(options.seed, 1))
-  const rates: number[] = []
-  for (let i = 0; i < resamples; i += 1) {
-    let calls = 0
-    let errors = 0
-    for (let j = 0; j < rows.length; j += 1) {
-      const w = rows[Math.floor(random() * rows.length)]
-      calls += Number(w.toolCalls) || 0
-      errors += Number(w.errors) || 0
-    }
-    if (calls > 0) rates.push(Math.min(1, Math.max(0, errors / calls)))
-  }
-  if (rates.length === 0) return null
-  rates.sort((a, b) => a - b)
-  // Nearest-rank quantile: Math.round() collapses small-n intervals to a
-  // single discrete point; ceil keeps the 2.5%/97.5% ranks honest.
-  const at = (p: number) => rates[Math.min(rates.length - 1, Math.max(0, Math.ceil(p * rates.length) - 1))]
-  return {
-    mean: Math.min(1, Math.max(0, totalErrors / totalCalls)),
-    low: at(0.025),
-    high: at(0.975),
-    resamples: rates.length,
-    windows: rows.length,
-    calls: totalCalls,
-  }
-}
-
-export function bootstrapRate<T>(
-  windows: readonly T[] | null | undefined,
-  isHit: (row: T) => boolean,
-  options: { resamples?: number; seed?: number } = {},
-): Interval | null {
-  const rows: T[] = Array.isArray(windows) ? windows.filter((row) => row !== null && row !== undefined) : []
-  const resamples = finiteOr(options.resamples, 400)
-  if (rows.length < 2 || resamples <= 0) return null
-  const random = mulberry32(finiteOr(options.seed, 1))
-  const rates: number[] = []
-  for (let i = 0; i < resamples; i += 1) {
-    let hits = 0
-    for (let j = 0; j < rows.length; j += 1) if (isHit(rows[Math.floor(random() * rows.length)])) hits += 1
-    rates.push(hits / rows.length)
-  }
-  rates.sort((a, b) => a - b)
-  const at = (p: number) => rates[Math.min(rates.length - 1, Math.max(0, Math.ceil(p * rates.length) - 1))]
-  const mean = rows.filter(isHit).length / rows.length
-  return { mean, low: at(0.025), high: at(0.975), resamples: rates.length, windows: rows.length }
 }
 
 function finiteOr(value: unknown, fallback: number): number {

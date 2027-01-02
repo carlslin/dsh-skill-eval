@@ -106,24 +106,8 @@ function skillIssuesMarkdown(skill: SkillData, t: Texts, lang: string): string {
 }
 
 function CopySkillIssuesButton(props: { skill: SkillData; t: Texts; lang: string }) {
-  const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle')
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const mounted = useRef(true)
-  useEffect(
-    () => () => {
-      mounted.current = false
-      if (timer.current) clearTimeout(timer.current)
-    },
-    [],
-  )
   const t = props.t
-  const copy = async () => {
-    const ok = await copyText(skillIssuesMarkdown(props.skill, t, props.lang))
-    if (!mounted.current) return
-    setState(ok ? 'copied' : 'failed')
-    if (timer.current) clearTimeout(timer.current)
-    timer.current = setTimeout(() => setState('idle'), 1500)
-  }
+  const { state, copy } = useCopyFeedback(() => skillIssuesMarkdown(props.skill, t, props.lang), 1500)
   const label = t.copySkillIssuesTitle + ': ' + String(props.skill.skill ?? '')
   return h(
     'button',
@@ -144,24 +128,8 @@ function CopySkillIssuesButton(props: { skill: SkillData; t: Texts; lang: string
 }
 
 function CopyIssueButton(props: { item: Partial<Advice>; target: string; t: Texts }) {
-  const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle')
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const mounted = useRef(true)
-  useEffect(
-    () => () => {
-      mounted.current = false
-      if (timer.current) clearTimeout(timer.current)
-    },
-    [],
-  )
   const t = props.t
-  const copy = async () => {
-    const ok = await copyText(issueMarkdown(props.item, props.target, t))
-    if (!mounted.current) return
-    setState(ok ? 'copied' : 'failed')
-    if (timer.current) clearTimeout(timer.current)
-    timer.current = setTimeout(() => setState('idle'), 1500)
-  }
+  const { state, copy } = useCopyFeedback(() => issueMarkdown(props.item, props.target, t), 1500)
   return h(
     'button',
     {

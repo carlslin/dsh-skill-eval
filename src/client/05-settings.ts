@@ -1,49 +1,7 @@
 // ------------------------------------------------------------ settings
-// Units ship in English from the settings API; the Chinese form localizes them.
-const UNIT_ZH: Record<string, string> = {
-  loads: '次加载',
-  tokens: 'token',
-  edits: '次修改',
-  calls: '次调用',
-  boards: '块看板',
-}
+// Units are localized by the host settings payload (`field.unitZh`).
 const unitLabel = (unit: string | undefined, lang: string, unitZh?: string) =>
-  !unit ? '' : lang === 'zh' ? unitZh || UNIT_ZH[unit] || unit : unit
-
-/** Shipped defaults for every editable setting (kept in sync with Config schema). */
-const SETTINGS_DEFAULTS: Record<string, unknown> = {
-  'weights.static': 30,
-  'weights.reliability': 25,
-  'weights.effectiveness': 30,
-  'weights.efficiency': 15,
-  'thresholds.excellent': 90,
-  'thresholds.good': 80,
-  'thresholds.pass': 70,
-  minSamples: 3,
-  windowToolCalls: 12,
-  windowTtlMs: 1_800_000,
-  maxAdvice: 3,
-  ciResamples: 200,
-  tokenBudgetPerLoad: 20_000,
-  cacheReadWeight: 0,
-  pruneMinLoads: 12,
-  pruneMaxScore: 60,
-  editBudgetMax: 4,
-  editBudgetMin: 1,
-  editBudgetHorizon: 6,
-  noveltyWindow: 2,
-  mcpErrorRatePercent: 20,
-  mcpToolErrorRatePercent: 30,
-  mcpP95Ms: 3000,
-  mcpToolP95Ms: 5000,
-  adviceNoiseFloor: true,
-  redactCorrections: false,
-  countTokens: true,
-  promptHint: true,
-  reportOnTurnEnd: true,
-  turnReports: true,
-  turnReportsKeep: 50,
-}
+  !unit ? '' : lang === 'zh' ? unitZh || unit : unit
 
 const settingsStore = createStore<{
   loading: boolean
@@ -284,19 +242,14 @@ function SettingsForm(props: { webOpen?: boolean; inDialog?: boolean }) {
     if (ok) setDraft((current) => (current === null || current === submitted ? null : current))
   }
   if (state.loading && !data) {
-    return h(
-      'div',
-      { className: 'sev-settings' },
-      h('style', { key: 'sev-settings-style' }, STYLES + '\n' + TURN_STYLES),
-      t.settingsLoading,
-    )
+    return h('div', { className: 'sev-settings' }, h('style', { key: 'sev-settings-style' }, STYLES), t.settingsLoading)
   }
   if (state.error && !data) {
     const restart = state.error === 'host-too-old'
     return h(
       'div',
       { className: 'sev-settings' },
-      h('style', { key: 'sev-settings-style' }, STYLES + '\n' + TURN_STYLES),
+      h('style', { key: 'sev-settings-style' }, STYLES),
       h('div', null, restart ? t.settingsNeedsRestart : t.settingsFailed + ': ' + state.error),
       webOpen
         ? h(
@@ -314,7 +267,7 @@ function SettingsForm(props: { webOpen?: boolean; inDialog?: boolean }) {
   return h(
     'div',
     { className: 'sev-settings' },
-    h('style', { key: 'sev-settings-style' }, STYLES + '\n' + TURN_STYLES),
+    h('style', { key: 'sev-settings-style' }, STYLES),
     inDialog ? null : h('div', { className: 'sev-settings-heading' }, lang === 'zh' ? '评分配置' : 'Scoring settings'),
     inDialog
       ? null
@@ -441,7 +394,13 @@ function SettingsForm(props: { webOpen?: boolean; inDialog?: boolean }) {
             type: 'button',
             className: 'sev-btn',
             disabled: state.saving,
-            onClick: () => applyPreset(SETTINGS_DEFAULTS),
+            onClick: () => {
+              const defaults: Record<string, unknown> = {}
+              for (const field of data?.fields ?? []) {
+                if (field && field.default !== undefined) defaults[field.key] = field.default
+              }
+              applyPreset(defaults)
+            },
           },
           t.resetDefaults,
         ),

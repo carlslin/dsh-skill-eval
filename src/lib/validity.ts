@@ -83,91 +83,101 @@ export function buildValidity(report: ValidityInput | null | undefined, options:
 
   const canSay: string[] = []
   const cannotSay: string[] = []
-  if (skills.length > 0) canSay.push(`scores for ${skills.length} skill(s) from recorded loads`)
-  if (withCI > 0) canSay.push(`95% intervals for ${withCI} skill(s) (bootstrap resamples: ${resamples ?? 'unknown'})`)
-  if (ranked === false) canSay.push('at least two skills are a statistical tie')
-  if (ledger.accept > 0) canSay.push(`${ledger.accept} edit(s) screened and accepted before applying`)
-  if (ledger.unreviewed > 0)
-    canSay.push(`${ledger.unreviewed} auto-detected edit(s) are unreviewed and reported separately from screened edits`)
+  const canSayZh: string[] = []
+  const cannotSayZh: string[] = []
+  const addCan = (en: string, zh: string) => {
+    canSay.push(en)
+    canSayZh.push(zh)
+  }
+  const addCannot = (en: string, zh: string) => {
+    cannotSay.push(en)
+    cannotSayZh.push(zh)
+  }
+  if (skills.length > 0) {
+    addCan(`scores for ${skills.length} skill(s) from recorded loads`, `基于已记录加载的 ${skills.length} 个技能分数`)
+  }
+  if (withCI > 0) {
+    addCan(
+      `95% intervals for ${withCI} skill(s) (bootstrap resamples: ${resamples ?? 'unknown'})`,
+      `${withCI} 个技能的 95% 区间（bootstrap 重采样：${resamples ?? '未知'}）`,
+    )
+  }
+  if (ranked === false) {
+    addCan('at least two skills are a statistical tie', '至少两个技能在统计上打平')
+  }
+  if (ledger.accept > 0) {
+    addCan(
+      `${ledger.accept} edit(s) screened and accepted before applying`,
+      `${ledger.accept} 项改动在应用前经过审查并被接受`,
+    )
+  }
+  if (ledger.unreviewed > 0) {
+    addCan(
+      `${ledger.unreviewed} auto-detected edit(s) are unreviewed and reported separately from screened edits`,
+      `${ledger.unreviewed} 项自动检测到的改动未经审查，已与已审查的改动分开报告`,
+    )
+  }
   if (withoutCI.length > 0) {
     if (resamples === 0) {
-      cannotSay.push(`${withoutCI.length} skill(s) have no interval (intervals disabled: ciResamples = 0)`)
+      addCannot(
+        `${withoutCI.length} skill(s) have no interval (intervals disabled: ciResamples = 0)`,
+        `${withoutCI.length} 个技能没有区间（区间计算已关闭：ciResamples = 0）`,
+      )
     } else {
       if (noCIProvisional > 0) {
-        cannotSay.push(
+        addCannot(
           `${noCIProvisional} skill(s) have no interval yet (n < ${minSamples}) — their score is provisional`,
+          `${noCIProvisional} 个技能还没有区间（样本 < ${minSamples}），分数是临时值`,
         )
       }
       if (noCIOther > 0) {
-        cannotSay.push(`${noCIOther} skill(s) have no interval yet (insufficient bootstrap resamples)`)
+        addCannot(
+          `${noCIOther} skill(s) have no interval yet (insufficient bootstrap resamples)`,
+          `${noCIOther} 个技能还没有区间（有效 bootstrap 重采样不足）`,
+        )
       }
     }
   }
-  if (skills.length < 3) cannotSay.push('too few skills to estimate a ranking or a cross-skill baseline')
+  if (skills.length < 3) {
+    addCannot('too few skills to estimate a ranking or a cross-skill baseline', '技能太少，无法估计排名或跨技能基线')
+  }
   const mixedModels = skills.filter(
     (entry) =>
       (entry?.modelMix?.filter((item) => typeof item?.model === 'string' && item.model !== 'unknown').length ?? 0) > 1,
   ).length
   if (mixedModels > 0) {
-    canSay.push('model mix recorded for ' + mixedModels + ' skill(s)')
-    cannotSay.push(
-      'model-conditional effect: ' +
-        mixedModels +
-        ' skill(s) mix more than one model; per-model estimates need at least ' +
-        minSamples +
-        ' loads per model',
+    addCan(`model mix recorded for ${mixedModels} skill(s)`, `${mixedModels} 个技能记录了模型组合`)
+    addCannot(
+      `model-conditional effect: ${mixedModels} skill(s) mix more than one model; per-model estimates need at least ${minSamples} loads per model`,
+      `模型条件效果：${mixedModels} 个技能混合了多个模型；每个模型至少需要 ${minSamples} 次加载`,
     )
   }
   const staleStatic = skills.filter(
     (entry) => entry?.staticQuality && entry.staticQuality.rubricVersion !== RUBRIC_VERSION,
   ).length
-  if (staleStatic > 0)
-    cannotSay.push(
-      staleStatic +
-        ' skill(s) show a static score recorded under an older rubric version; reload the skill to re-score it',
+  if (staleStatic > 0) {
+    addCannot(
+      `${staleStatic} skill(s) show a static score recorded under an older rubric version; reload the skill to re-score it`,
+      `${staleStatic} 个技能的静态分来自旧版评分规则；重新加载该技能即可按新规则重算`,
     )
-  cannotSay.push(
+  }
+  addCannot(
     'net benefit vs. not loading the skill: needs an ablation (same task with the skill off) or a randomized comparison',
+    '相对不加载该技能的净收益：需要 ablation（同一任务关掉技能再跑）或随机对照',
   )
-  cannotSay.push('attribution of a score change to the model vs. the skill: needs a model-era boundary')
-  cannotSay.push(
+  addCannot(
+    'attribution of a score change to the model vs. the skill: needs a model-era boundary',
+    '分数变化归因于模型还是技能：需要模型边界',
+  )
+  addCannot(
     'score comparisons across rubric versions: re-baseline after a rubric change instead of comparing the old and new scores',
+    '评分规则版本之间的分数比较：规则变更后要重新建立基线，不要直接比新旧分数',
   )
-  cannotSay.push('before/after effect of an edit: needs the same skill measured across the edit boundary')
-  cannotSay.push('token cost of a skill the model did not actually load')
-
-  const canSayZh: string[] = []
-  const cannotSayZh: string[] = []
-  if (skills.length > 0) canSayZh.push(`基于已记录加载的 ${skills.length} 个技能分数`)
-  if (withCI > 0) canSayZh.push(`${withCI} 个技能的 95% 区间（bootstrap 重采样：${resamples ?? '未知'}）`)
-  if (ranked === false) canSayZh.push('至少两个技能在统计上打平')
-  if (ledger.accept > 0) canSayZh.push(`${ledger.accept} 项改动在应用前经过审查并被接受`)
-  if (ledger.unreviewed > 0) canSayZh.push(`${ledger.unreviewed} 项自动检测到的改动未经审查，已与已审查的改动分开报告`)
-  if (withoutCI.length > 0) {
-    if (resamples === 0) {
-      cannotSayZh.push(`${withoutCI.length} 个技能没有区间（区间计算已关闭：ciResamples = 0）`)
-    } else {
-      if (noCIProvisional > 0) {
-        cannotSayZh.push(`${noCIProvisional} 个技能还没有区间（样本 < ${minSamples}），分数是临时值`)
-      }
-      if (noCIOther > 0) {
-        cannotSayZh.push(`${noCIOther} 个技能还没有区间（有效 bootstrap 重采样不足）`)
-      }
-    }
-  }
-  if (skills.length < 3) cannotSayZh.push('技能太少，无法估计排名或跨技能基线')
-  if (mixedModels > 0) {
-    canSayZh.push(mixedModels + ' 个技能记录了模型组合')
-    cannotSayZh.push(
-      '模型条件效果：' + mixedModels + ' 个技能混合了多个模型；每个模型至少需要 ' + minSamples + ' 次加载',
-    )
-  }
-  if (staleStatic > 0) cannotSayZh.push(staleStatic + ' 个技能的静态分来自旧版评分规则；重新加载该技能即可按新规则重算')
-  cannotSayZh.push('相对不加载该技能的净收益：需要 ablation（同一任务关掉技能再跑）或随机对照')
-  cannotSayZh.push('分数变化归因于模型还是技能：需要模型边界')
-  cannotSayZh.push('评分规则版本之间的分数比较：规则变更后要重新建立基线，不要直接比新旧分数')
-  cannotSayZh.push('改动前后的效果：需要在改动边界两侧对同一技能测量')
-  cannotSayZh.push('模型并未真正加载的技能其 token 成本')
+  addCannot(
+    'before/after effect of an edit: needs the same skill measured across the edit boundary',
+    '改动前后的效果：需要在改动边界两侧对同一技能测量',
+  )
+  addCannot('token cost of a skill the model did not actually load', '模型并未真正加载的技能其 token 成本')
 
   return {
     generatedAt: report?.generatedAt ?? null,

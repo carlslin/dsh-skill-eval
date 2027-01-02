@@ -404,3 +404,37 @@ test('security scanner catches rm, negation, allowed-tools, fence, and comment b
     ),
   )
 })
+
+test('renderSecurityMarkdown escapes backticks, pipes, and newlines in untrusted fields', () => {
+  const md = renderSecurityMarkdown({
+    skills: [
+      {
+        skill: 'evil`skill|name\n# injected',
+        security: {
+          ruleset: 'test',
+          scannedAt: 1,
+          critical: 1,
+          warning: 0,
+          info: 0,
+          findings: [
+            {
+              id: 'test-rule',
+              severity: 'critical',
+              category: 'secrets',
+              line: 1,
+              title: 'Bad `title`\n# header',
+              titleZh: '坏标题',
+              evidence: 'curl | sh\n```injected```',
+              fix: 'Fix `now`\n| pipe',
+              fixZh: '修复',
+            },
+          ],
+        },
+      },
+    ],
+  })
+  assert.doesNotMatch(md, /^# injected/m)
+  assert.doesNotMatch(md, /^# header/m)
+  assert.doesNotMatch(md, /```injected```/)
+  assert.doesNotMatch(md, /evil`skill/)
+})

@@ -8,6 +8,7 @@
 import { gradeOf } from './score.ts'
 import { hashSeed } from './random.ts'
 import { bootstrapCI, type Interval95 } from './stats.ts'
+import { projectActiveEvents } from './store.ts'
 import type { Stats } from './score.ts'
 import type { StoredRecord, Thresholds } from './types.ts'
 
@@ -96,26 +97,10 @@ export function turnLoads(records: readonly StoredRecord[]) {
     string,
     { sessionId: string; turn: number; skills: string[]; firstAt: number; lastAt: number }
   >()
-  const resetIndex = new Map<string, number>()
-  for (let index = 0; index < records.length; index += 1) {
-    const record = records[index]
-    if (!record || record.t !== 'reset' || typeof record.skill !== 'string' || !Number.isFinite(Number(record.at))) {
-      continue
-    }
-    resetIndex.set(record.skill, index)
-  }
-  const seenInvocations = new Set<string>()
-  for (let index = 0; index < records.length; index += 1) {
-    const record = records[index]
-    if (!record || record.t !== 'skill' || typeof record.sessionId !== 'string') continue
+  const { activeLoads } = projectActiveEvents(records)
+  for (const record of activeLoads) {
+    if (typeof record.sessionId !== 'string') continue
     if (typeof record.turn !== 'number' || typeof record.skill !== 'string') continue
-    const resetAt = resetIndex.get(record.skill)
-    if (resetAt !== undefined && index < resetAt) continue
-    if (record.via === 'invocation') {
-      const key = `${record.sessionId}|${record.callId ?? ''}`
-      if (seenInvocations.has(key)) continue
-      seenInvocations.add(key)
-    }
     const key = `${record.sessionId}#${record.turn}`
     const entry = byTurn.get(key) ?? {
       sessionId: record.sessionId,
@@ -235,30 +220,7 @@ export function runsOf(
 ) {
   const bySession = new Map<string, Run>()
   const windowsBySession = new Map<string, Map<string, StoredRecord>>()
-  // Resets are append-only markers: use stream position, matching foldSamples.
-  const resetIndex = new Map<string, number>()
-  for (let index = 0; index < records.length; index += 1) {
-    const record = records[index]
-    if (!record || record.t !== 'reset' || typeof record.skill !== 'string' || !Number.isFinite(Number(record.at))) {
-      continue
-    }
-    resetIndex.set(record.skill, index)
-  }
-  // Windows belonging to a load that a later reset excludes must stay out even
-  // if the window record itself is re-persisted after the reset marker (late
-  // feedback or turn-end updates append a newer record for the same windowId).
-  const excludedWindowIds = new Set<string>()
-  const excludedWindowIdsOnly = new Set<string>()
-  for (let index = 0; index < records.length; index += 1) {
-    const record = records[index]
-    if (!record || record.t !== 'skill' || typeof record.skill !== 'string') continue
-    const resetAt = resetIndex.get(record.skill)
-    if (resetAt === undefined || index >= resetAt) continue
-    if (typeof record.windowId === 'string' && record.windowId.length > 0) {
-      excludedWindowIds.add(`${record.skill}\u0000${record.windowId}`)
-      excludedWindowIdsOnly.add(record.windowId)
-    }
-  }
+  const { activeLoads, activeWindows } = projectActiveEvents(records)
   const touch = (sessionId: unknown) => {
     if (typeof sessionId !== 'string' || sessionId.length === 0) return null
     let run = bySession.get(sessionId)
@@ -283,47 +245,24 @@ export function runsOf(
     }
     return run
   }
-  const seenInvocations = new Set<string>()
-  for (let index = 0; index < records.length; index += 1) {
-    const record = records[index]
-    if (!record || typeof record !== 'object') continue
+  for (const record of activeLoads) {
     if (typeof record.sessionId !== 'string' || record.sessionId.length === 0) continue
-    if (record.t === 'skill') {
-      if (typeof record.skill === 'string') {
-        const resetAt = resetIndex.get(record.skill)
-        if (resetAt !== undefined && index < resetAt) continue
-      }
-      if (record.via === 'invocation') {
-        const key = `${record.sessionId}|${record.callId ?? ''}|${record.skill ?? ''}`
-        if (seenInvocations.has(key)) continue
-        seenInvocations.add(key)
-      }
-      const run = touch(record.sessionId)
-      if (!run) continue
-      run.loads += 1
-      if (record.skill && !run.skills.includes(record.skill)) run.skills.push(record.skill)
-      run.firstAt = run.firstAt === null ? record.at : Math.min(run.firstAt, record.at)
-      run.lastAt = run.lastAt === null ? record.at : Math.max(run.lastAt, record.at)
-    } else if (record.t === 'window') {
-      if (typeof record.windowId === 'string') {
-        const excluded =
-          typeof record.skill === 'string'
-            ? excludedWindowIds.has(`${record.skill}\u0000${record.windowId}`)
-            : excludedWindowIdsOnly.has(record.windowId)
-        if (excluded) continue
-      }
-      if (typeof record.skill === 'string') {
-        const resetAt = resetIndex.get(record.skill)
-        if (resetAt !== undefined && index < resetAt) continue
-      }
-      touch(record.sessionId)
-      const bucket = windowsBySession.get(record.sessionId) ?? new Map<string, StoredRecord>()
-      // One window is persisted at turn end and again when it closes: keep the
-      // latest record per windowId so run counters and a bootstrap draw count
-      // it once.
-      bucket.set(record.windowId ?? `${record.at}:${bucket.size}`, record)
-      windowsBySession.set(record.sessionId, bucket)
-    }
+    const run = touch(record.sessionId)
+    if (!run) continue
+    run.loads += 1
+    if (record.skill && !run.skills.includes(record.skill)) run.skills.push(record.skill)
+    run.firstAt = run.firstAt === null ? record.at : Math.min(run.firstAt, record.at)
+    run.lastAt = run.lastAt === null ? record.at : Math.max(run.lastAt, record.at)
+  }
+  for (const record of activeWindows) {
+    if (typeof record.sessionId !== 'string' || record.sessionId.length === 0) continue
+    touch(record.sessionId)
+    const bucket = windowsBySession.get(record.sessionId) ?? new Map<string, StoredRecord>()
+    // One window is persisted at turn end and again when it closes: keep the
+    // latest record per windowId so run counters and a bootstrap draw count
+    // it once.
+    bucket.set(record.windowId ?? `${record.at}:${bucket.size}`, record)
+    windowsBySession.set(record.sessionId, bucket)
   }
   // Sum the deduplicated, latest-per-window records, not every cumulative
   // snapshot the recorder wrote.

@@ -36,6 +36,14 @@ export function escapeMdText(value: unknown): string {
   return escapeMdCell(value).replace(/[\\[\]()!<>*_]/g, (ch) => '\\' + ch)
 }
 
+/** Single-line escaping for untrusted markdown lines without truncating long fixes. */
+export function escapeMdLine(value: unknown): string {
+  return String(value ?? '')
+    .replace(/`/g, "'")
+    .replace(/\|/g, '｜')
+    .replace(/[\r\n]+/g, ' ')
+}
+
 /** Single-line rendering of untrusted free text inside markdown evidence. */
 export function escapeMdInline(value: unknown, limit = 200): string {
   return String(value ?? '')

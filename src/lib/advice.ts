@@ -6,7 +6,8 @@
  * severity: 'critical' | 'warning' | 'info'
  */
 
-import { bootstrapCallRate, bootstrapRate, hasProducedOutcome } from './score.ts'
+import { abandonEligibleWindows, hasProducedOutcome, isExemptModality } from './score.ts'
+import { bootstrapCallRate, bootstrapRate } from './stats.ts'
 import { escapeMdInline } from './html.ts'
 import type { Stats } from './score.ts'
 import type { SecurityFinding, SecurityReport } from './security.ts'
@@ -240,6 +241,19 @@ type Gate = { level: 'strong' | 'mean' | 'weak' | 'none'; ci: Interval | null; s
  * already outside the bootstrap interval at that threshold. Otherwise report it
  * as info ("not outside noise yet") instead of asking for a fix on noise.
  */
+function verdictFromCI(ci: Interval | null, threshold: number, smallSample: boolean): Gate {
+  if (!ci) return { level: 'mean', ci: null }
+  if (smallSample) {
+    // Small-n bootstrap intervals are overconfident (n=2 all-hits yields
+    // [1,1] instead of the true [0.16,1.0]): cap at weak so small samples
+    // can never report strong/critical.
+    return ci.mean <= threshold ? { level: 'none', ci } : { level: 'weak', ci, smallSample: true }
+  }
+  if (ci.low > threshold) return { level: 'strong', ci }
+  if (ci.mean > threshold) return { level: 'weak', ci }
+  return { level: 'none', ci }
+}
+
 function gated(
   windows: WindowRecord[] | null | undefined,
   isHit: (w: WindowRecord) => boolean,
@@ -248,36 +262,15 @@ function gated(
 ): Gate {
   // No window-level evidence: keep the historical behaviour (report the mean).
   if (!Array.isArray(windows) || windows.length === 0) return { level: 'strong', ci: null }
-  // Small-n bootstrap intervals are overconfident (n=2 all-hits yields
-  // [1,1] instead of the true [0.16,1.0]): compute the interval normally but
-  // cap the verdict at weak so small samples can never report strong/critical.
-  if (Array.isArray(windows) && windows.length > 0 && windows.length < 8) {
-    const ci = bootstrapRate(windows, isHit, { resamples, seed: 17 })
-    if (!ci) return { level: 'mean', ci: null }
-    if (ci.mean <= threshold) return { level: 'none', ci }
-    return { level: 'weak', ci, smallSample: true }
-  }
   const ci = bootstrapRate(windows, isHit, { resamples, seed: 17 })
-  if (!ci) return { level: 'mean', ci: null }
-  if (ci.low > threshold) return { level: 'strong', ci }
-  if (ci.mean > threshold) return { level: 'weak', ci }
-  return { level: 'none', ci }
+  return verdictFromCI(ci, threshold, windows.length < 8)
 }
 
 function gatedCalls(windows: WindowRecord[] | null | undefined, threshold: number, resamples: number): Gate {
   if (!Array.isArray(windows) || windows.length === 0) return { level: 'strong', ci: null }
   const exposed = windows.filter((w) => (Number(w?.toolCalls) || 0) > 0).length
-  if (exposed < 8) {
-    const ci = bootstrapCallRate(windows, { resamples, seed: 17 })
-    if (!ci) return { level: 'mean', ci: null }
-    if (ci.mean <= threshold) return { level: 'none', ci }
-    return { level: 'weak', ci, smallSample: true }
-  }
   const ci = bootstrapCallRate(windows, { resamples, seed: 17 })
-  if (!ci) return { level: 'mean', ci: null }
-  if (ci.low > threshold) return { level: 'strong', ci }
-  if (ci.mean > threshold) return { level: 'weak', ci }
-  return { level: 'none', ci }
+  return verdictFromCI(ci, threshold, exposed < 8)
 }
 
 function noiseNote(gate: Gate, threshold: number): string {
@@ -420,13 +413,11 @@ export function buildAdvice({
 
   // stats.abandonRate is judged on root windows only (subagent runs excluded,
   // evicted windows censored): the noise gate must resample the same base.
-  const roots = (windows ?? []).filter((w) => w && w.origin !== 'subagent')
-  const abandonWindows = (roots.length > 0 ? roots : (windows ?? [])).filter((w) => w && w.closeReason !== 'evicted')
+  const abandonWindows = abandonEligibleWindows(windows ?? [])
   const abandonGate = gating
     ? gated(abandonWindows, (w) => (w.toolCalls || 0) === 0 && !hasProducedOutcome(w), 0.3, 400)
     : strong
-  const modality = sp?.modality ?? 'unknown'
-  const advisory = modality === 'advisory' || modality === 'format'
+  const advisory = isExemptModality(sp?.modality)
   if (!advisory && stats.abandonRate !== null && stats.abandonRate > 0.3 && abandonGate.level !== 'none') {
     out.push({
       id: 'dead-load',
@@ -635,10 +626,7 @@ export function buildAdvice({
   }
 
   if (stats.feedbackTotal >= 2 && (stats.feedbackNegativeRate ?? 0) > 0.4) {
-    const categories = Object.entries(stats.feedback.categories ?? {})
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 3)
-      .map(([name, count]) => name + '×' + count)
+    const categories = topKeys(stats.feedback.categories)
     out.push({
       id: 'negative-feedback',
       severity: (stats.feedbackNegativeRate ?? 0) >= 0.6 && stats.feedbackTotal >= 3 ? 'critical' : 'warning',
@@ -865,5 +853,5 @@ export function buildMcpAdvice(
       }
     }
   }
-  return out.map(withZhCopy).sort((a, b) => (a.severity === b.severity ? 0 : a.severity === 'critical' ? -1 : 1))
+  return out.map(withZhCopy).sort((a, b) => (SEVERITY_ORDER[a.severity] ?? 3) - (SEVERITY_ORDER[b.severity] ?? 3))
 }

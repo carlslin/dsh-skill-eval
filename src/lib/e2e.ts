@@ -2,6 +2,7 @@
  * Pure checks for the real-turn end-to-end acceptance script
  * (scripts/e2e-live.mjs). Kept in src/ so the normal test suite covers them.
  */
+import { producedOutcomeCount } from './score.ts'
 import type { StoredRecord } from './types.ts'
 
 export const E2E_SKILL = 'e2e-probe'
@@ -173,13 +174,7 @@ export function verifyTelemetry(
   })
 
   const outcomes = window && window.outcomes ? window.outcomes : null
-  const produced = outcomes
-    ? (Number(outcomes.deliverables) || 0) +
-      (Number(outcomes.workspaceChanges) || 0) +
-      (Number(outcomes.jobsSettled) || 0) +
-      (Number(outcomes.tasksCompleted) || 0) +
-      (Number(outcomes.workflowRuns) || 0)
-    : 0
+  const produced = producedOutcomeCount(outcomes)
   rows.push({
     id: 'outcome-evidence',
     status: produced > 0 ? 'PASS' : 'SKIP',

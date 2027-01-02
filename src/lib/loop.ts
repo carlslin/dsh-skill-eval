@@ -6,7 +6,6 @@
  * Pure: it reads a report and returns a plan; nothing is applied here.
  */
 
-import { EDIT_DIMENSIONS } from './dimensions.ts'
 import { escapeMdCell } from './html.ts'
 import type { Advice } from './types.ts'
 
@@ -178,8 +177,6 @@ export function renderLoopMarkdown(plan: LoopPlan | null | undefined): string {
   return lines.join('\n')
 }
 
-export const LOOP_HINT_DIMENSIONS = EDIT_DIMENSIONS
-
 const DIMENSION_COST: Record<string, number> = {
   static: 1,
   lifecycle: 1,
@@ -268,9 +265,7 @@ export function renderLoopBatchMarkdown(plans: ReturnType<typeof buildLoopPlans>
     if (top) {
       lines.push(`- [${top.severity}] ${top.title}`)
       lines.push(`- fix: ${top.fix}`)
-    } else if (plan.exploration) {
-      lines.push(`- explore: ${plan.exploration.reason} → target \`${plan.exploration.suggestion}\``)
-    } else {
+    } else if (!plan.exploration) {
       lines.push('- fix: none')
     }
     const review = plan.steps?.find((step) => step.kind === 'review')

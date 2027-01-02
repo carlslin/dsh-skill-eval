@@ -1,3 +1,5 @@
+import { escapeMdCell, escapeMdLine } from './html.ts'
+
 export type SecuritySeverity = 'critical' | 'warning' | 'info'
 export type SecurityCategory =
   | 'prompt-injection'
@@ -766,31 +768,26 @@ export function renderSecurityMarkdown(report: {
   const lines = ['## Security scan', '', 'lexical review aid; no script was executed', '']
   if (scanned.length > 0) {
     const rulesets = [...new Set(scanned.map((entry) => entry.security?.ruleset ?? SECURITY_RULESET))]
-    lines.push('scanned ' + scanned.length + ' skill(s) · ruleset(s) ' + rulesets.join(', '))
+    lines.push(`scanned ${scanned.length} skill(s) · ruleset(s) ${rulesets.join(', ')}`)
     if (rows.length === 0) lines.push('No known pattern matched in the scanned skill(s).')
     for (const entry of rows) {
       const security = entry.security as SecurityReport
       lines.push(
-        '### ' +
-          entry.skill +
-          ' — ' +
-          security.critical +
-          ' critical · ' +
-          security.warning +
-          ' warning · ruleset ' +
-          security.ruleset,
+        `### ${escapeMdCell(entry.skill)} — ${security.critical} critical · ${security.warning} warning · ruleset ${escapeMdCell(security.ruleset)}`,
       )
       for (const finding of security.findings) {
-        lines.push('- [' + finding.severity + '] ' + finding.id + ' (line ' + finding.line + '): ' + finding.title)
-        lines.push('  evidence: ' + finding.evidence)
-        lines.push('  fix: ' + finding.fix)
+        lines.push(
+          `- [${escapeMdCell(finding.severity)}] ${escapeMdCell(finding.id)} (line ${finding.line}): ${escapeMdLine(finding.title)}`,
+        )
+        lines.push(`  evidence: ${escapeMdLine(finding.evidence)}`)
+        lines.push(`  fix: ${escapeMdLine(finding.fix)}`)
       }
       lines.push('')
     }
   } else {
     lines.push('No security scan results are available.')
   }
-  if (unscanned.length > 0) lines.push('Not scanned: ' + unscanned.map((entry) => entry.skill).join(', '))
+  if (unscanned.length > 0) lines.push(`Not scanned: ${unscanned.map((entry) => escapeMdCell(entry.skill)).join(', ')}`)
   lines.push('This is a review aid, not a safety guarantee; review every critical finding before applying the skill.')
   return lines.join('\n')
 }
