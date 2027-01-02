@@ -558,3 +558,19 @@ test('compareReportGeneration ignores skill count differences when entry shapes 
   const check = checkVersionedPayload(one, two)
   assert.equal(byId(check, 'canonical-route').ok, true)
 })
+
+test('telemetry counts keep prototype-named event types as own keys', () => {
+  const results = checkFileState({
+    eventsPath: '/tmp/events.jsonl',
+    snapshotMarkdownPath: '/tmp/reports/latest.md',
+    snapshotJsonPath: '/tmp/reports/latest.json',
+    events: [{ t: '__proto__' }, { t: 'constructor' }, { t: 'skill' }],
+    snapshotText: '## Skill execution report\n',
+    snapshotJsonText: JSON.stringify(MODERN),
+  })
+  const telemetry = byId(results, 'telemetry-file')
+  assert.equal(telemetry.ok, true)
+  assert.match(telemetry.detail, /"__proto__":1/)
+  assert.match(telemetry.detail, /"constructor":1/)
+  assert.match(telemetry.detail, /"skill":1/)
+})

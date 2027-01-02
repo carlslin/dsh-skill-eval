@@ -54,7 +54,7 @@ export function buildDevReport(input: DevInput = {}) {
     now = Date.now(),
   } = input
 
-  const counts: Record<string, number> = {}
+  const counts: Record<string, number> = Object.create(null)
   let lastAt: number | null = null
   for (const record of records) {
     if (!record || typeof record.t !== 'string') continue

@@ -95,3 +95,20 @@ test('the rendered diagnostics summarize versions, store and routes', () => {
   assert.match(text, /nothing suspicious/)
   assert.match(renderDevMarkdown(null), /no data/)
 })
+
+test('prototype-named event types are counted as own keys', () => {
+  const dev = buildDevReport(
+    base({
+      records: [
+        { t: '__proto__', at: 1 },
+        { t: 'constructor', at: 2 },
+        { t: 'skill', at: 3 },
+      ],
+    }),
+  )
+  assert.equal(dev.store.counts['__proto__'], 1)
+  assert.equal(dev.store.counts.constructor, 1)
+  assert.equal(dev.store.counts.skill, 1)
+  assert.ok(dev.store.types.includes('__proto__'))
+  assert.ok(dev.store.types.includes('constructor'))
+})

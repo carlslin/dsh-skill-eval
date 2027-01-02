@@ -1560,3 +1560,57 @@ test('late feedback on a stale-expired window hits retired index without full st
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('prototype-named message ids persist as own feedback items and survive later updates', async () => {
+  const { dir, store } = await tempStore()
+  const firstCtx = fakeCtx()
+  const first = createRecorder(firstCtx, { windowToolCalls: 12, windowTtlMs: 60_000 }, { store })
+  try {
+    toolResult(firstCtx, 'skill', { name: 'pdf' })
+    sessionEvent(firstCtx, 'assistant/message', { message: { id: '__proto__' } })
+    sessionEvent(firstCtx, 'assistant/message', { message: { id: 'constructor' } })
+    sessionEvent(firstCtx, 'feedback/message-put', {
+      item: { messageId: '__proto__', rating: 'negative', category: 'bad', note: 'first' },
+    })
+    sessionEvent(firstCtx, 'feedback/message-put', {
+      item: { messageId: 'constructor', rating: 'positive', category: 'good', note: 'second' },
+    })
+    firstCtx.emit('agent/turn-stopping', { agent, turn: 1 })
+    const records = await settle(store)
+    const latest = records.filter((record) => record.t === 'window').at(-1) as Fake | undefined
+    assert.ok(latest)
+    const items = latest.feedbackItems as Record<string, { rating?: string }>
+    assert.equal(Object.prototype.hasOwnProperty.call(items, '__proto__'), true, 'msg id __proto__ must be an own key')
+    assert.equal(items['__proto__']?.rating, 'negative')
+    assert.equal(items['constructor']?.rating, 'positive')
+    assert.equal(latest.feedback?.positive, 1)
+    assert.equal(latest.feedback?.negative, 1)
+    assert.equal(latest.feedback?.categories.bad, 1)
+    assert.equal(latest.feedback?.categories.good, 1)
+  } finally {
+    await first.dispose()
+  }
+
+  const secondCtx = fakeCtx()
+  const second = createRecorder(secondCtx, { windowToolCalls: 12, windowTtlMs: 60_000 }, { store })
+  try {
+    sessionEvent(secondCtx, 'feedback/message-put', {
+      item: { messageId: '__proto__', rating: 'positive', category: 'good', note: 'updated' },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    const records = await settle(store)
+    const latest = records.filter((record) => record.t === 'window').at(-1) as Fake | undefined
+    assert.ok(latest)
+    const items = latest.feedbackItems as Record<string, { rating?: string }>
+    assert.equal(Object.prototype.hasOwnProperty.call(items, '__proto__'), true)
+    assert.equal(items['__proto__']?.rating, 'positive')
+    assert.equal(items['constructor']?.rating, 'positive')
+    assert.equal(latest.feedback?.positive, 2)
+    assert.equal(latest.feedback?.negative ?? 0, 0)
+    assert.equal(latest.feedback?.categories.good, 2)
+    assert.equal(latest.feedback?.categories.bad, undefined)
+  } finally {
+    await second.dispose()
+    await rm(dir, { recursive: true, force: true })
+  }
+})

@@ -270,7 +270,7 @@ export function checkFileState({
 }): CheckResult[] {
   const results: CheckResult[] = []
   const lines: Json[] = Array.isArray(events) ? events : []
-  const counts: Record<string, number> = {}
+  const counts: Record<string, number> = Object.create(null)
   for (const record of lines) {
     const type = record && record.t ? record.t : 'unknown'
     counts[type] = (counts[type] || 0) + 1

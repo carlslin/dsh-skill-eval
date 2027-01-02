@@ -593,7 +593,7 @@ export function createRecorder(
     sessionId: string,
     messageIds: readonly string[],
   ): Record<string, StoredFeedbackItem> | undefined {
-    const items: Record<string, StoredFeedbackItem> = {}
+    const items: Record<string, StoredFeedbackItem> = Object.create(null)
     for (const id of messageIds) {
       const item = feedbackByMessage.get(`${sessionId}|${id}`)
       if (!item || (item.rating !== 'positive' && item.rating !== 'negative')) continue
@@ -608,7 +608,7 @@ export function createRecorder(
 
   function storedFeedbackItems(value: unknown): Record<string, StoredFeedbackItem> | null {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null
-    const out: Record<string, StoredFeedbackItem> = {}
+    const out: Record<string, StoredFeedbackItem> = Object.create(null)
     for (const [id, raw] of Object.entries(value as Record<string, unknown>)) {
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
       const item = raw as Record<string, unknown>
@@ -629,6 +629,7 @@ export function createRecorder(
   ): WindowFeedback {
     const feedback = emptyFeedback()
     for (const id of messageIds) {
+      if (!Object.hasOwn(items, id)) continue
       const item = items[id]
       if (!item) continue
       if (item.rating === 'positive') feedback.positive += 1
@@ -731,7 +732,7 @@ export function createRecorder(
               }
             }
             const feedback = mergeFeedback(messageFeedback, sessionFeedback)
-            const outItems: Record<string, StoredFeedbackItem> = {}
+            const outItems: Record<string, StoredFeedbackItem> = Object.create(null)
             if (current) {
               outItems[messageId] = {
                 rating: current.rating === 'negative' ? 'negative' : 'positive',
@@ -747,7 +748,7 @@ export function createRecorder(
             })
             continue
           }
-          const items: Record<string, StoredFeedbackItem> = { ...(storedItems ?? {}) }
+          const items: Record<string, StoredFeedbackItem> = Object.assign(Object.create(null), storedItems ?? {})
           if (deleted) delete items[messageId]
           else if (current) {
             items[messageId] = {
