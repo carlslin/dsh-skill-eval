@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.30.3 — Explain presets in the settings UI
+
+- **Preset clarity.** The settings form now shows a visible description of the active preset (or that the current values are custom), tooltips on each preset chip, and that choosing a preset requires clicking Save to apply. Tests: **653 passing**.
+
 ## 1.30.2 — Mutually exclusive settings presets
 
 - **Settings presets.** Default / Fast iteration / Privacy first now apply the complete shared preset field set, so selecting one clears the other preset's overrides and only one chip is active; Privacy first no longer disables the skill-eval prompt hint. Tests: **653 passing**.
