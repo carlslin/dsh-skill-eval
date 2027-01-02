@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.30.4 — Prototype-key hardening
+
+- **Dynamic key maps.** Feedback message items, dev event-type counts and acceptance telemetry counts now use null-prototype maps, so ids or event types named `__proto__` / `constructor` remain own keys instead of hitting the prototype chain. Tests: **656 passing**.
+
 ## 1.30.3 — Explain presets in the settings UI
 
 - **Preset clarity.** The settings form now shows a visible description of the active preset (or that the current values are custom), tooltips on each preset chip, and that choosing a preset requires clicking Save to apply. Tests: **653 passing**.
