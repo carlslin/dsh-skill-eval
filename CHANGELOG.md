@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.30.2 — Mutually exclusive settings presets
+
+- **Settings presets.** Default / Fast iteration / Privacy first now apply the complete shared preset field set, so selecting one clears the other preset's overrides and only one chip is active; Privacy first no longer disables the skill-eval prompt hint. Tests: **653 passing**.
+
 ## 1.30.1 — Backtest round, seam refactor & review fixes
 
 - **Accuracy.** Catalog reports now honor the calling agent's skill scope (tool,
