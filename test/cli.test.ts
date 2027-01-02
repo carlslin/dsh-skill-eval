@@ -349,7 +349,7 @@ test('verify-live report-contract compares route shape, not only invocation coun
   await writeFile(path.join(dataDir, 'reports', 'latest.json'), JSON.stringify(NEW))
   const server = http.createServer((req, res) => {
     const url = new URL(req.url || '/', 'http://127.0.0.1')
-    if (url.pathname === '/skill-eval/data/1.30.0') {
+    if (url.pathname === '/skill-eval/data/1.30.1') {
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(JSON.stringify(NEW))
       return
@@ -359,17 +359,17 @@ test('verify-live report-contract compares route shape, not only invocation coun
       res.end(JSON.stringify(OLD))
       return
     }
-    if (url.pathname === '/skill-eval/settings/1.30.0') {
+    if (url.pathname === '/skill-eval/settings/1.30.1') {
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(JSON.stringify({ fields: [{ key: 'weights.static' }], values: { 'weights.static': 30 } }))
       return
     }
-    if (url.pathname === '/skill-eval/board/1.30.0') {
+    if (url.pathname === '/skill-eval/board/1.30.1') {
       res.writeHead(200, { 'content-type': 'text/html' })
       res.end('<html>Next steps What the evidence supports Screened edits config</html>')
       return
     }
-    if (url.pathname === '/skill-eval/board/1.30.0/config') {
+    if (url.pathname === '/skill-eval/board/1.30.1/config') {
       res.writeHead(200, { 'content-type': 'text/html' })
       res.end(
         '<input name="weights.static"><input name="thresholds.excellent"><input name="tokenBudgetPerLoad"><input name="adviceNoiseFloor">',
@@ -654,7 +654,7 @@ test('verify-live rejects corrupt or stale snapshots, including an empty report'
     await writeFile(path.join(dataDir, 'reports', 'latest.json'), snapshot)
     const server = http.createServer((req, res) => {
       const url = new URL(req.url || '/', 'http://127.0.0.1')
-      if (url.pathname === '/skill-eval/data/1.30.0') {
+      if (url.pathname === '/skill-eval/data/1.30.1') {
         res.writeHead(200, { 'content-type': 'application/json' })
         res.end(JSON.stringify(report))
         return
@@ -664,17 +664,17 @@ test('verify-live rejects corrupt or stale snapshots, including an empty report'
         res.end(JSON.stringify(report))
         return
       }
-      if (url.pathname === '/skill-eval/settings/1.30.0') {
+      if (url.pathname === '/skill-eval/settings/1.30.1') {
         res.writeHead(200, { 'content-type': 'application/json' })
         res.end(JSON.stringify({ fields: [{ key: 'weights.static' }], values: { 'weights.static': 30 } }))
         return
       }
-      if (url.pathname === '/skill-eval/board/1.30.0') {
+      if (url.pathname === '/skill-eval/board/1.30.1') {
         res.writeHead(200, { 'content-type': 'text/html' })
         res.end('<html>Next steps What the evidence supports Screened edits config</html>')
         return
       }
-      if (url.pathname === '/skill-eval/board/1.30.0/config') {
+      if (url.pathname === '/skill-eval/board/1.30.1/config') {
         res.writeHead(200, { 'content-type': 'text/html' })
         res.end(
           '<input name="weights.static"><input name="thresholds.excellent"><input name="tokenBudgetPerLoad"><input name="adviceNoiseFloor">',

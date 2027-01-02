@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — backtest round
+## 1.30.1 — Backtest round, seam refactor & review fixes
 
 - **Accuracy.** Catalog reports now honor the calling agent's skill scope (tool,
   command, board/snapshot fallback), keep active-skill classification
@@ -52,7 +52,8 @@
   `dsh-skill-eval-migrate` CLI, `/skill-eval migrate [--dry-run]` command,
   startup warning, and empty-board hint when an empty non-default profile sees
   legacy telemetry in sibling `default/`.
-- Tests: **639 passing**.
+- **Seam refactor & review fixes.** Unified the settings field/default/transaction layer and transport helpers, extracted the event-projection and Cordis catalog adapters, consolidated bootstrap/scoring helpers, and shared the client report loader, tabs, focus trap, copy feedback, styles and CSV formula guard; fixed stale-window retirement, overlay refresh, loop batch duplicate headers and security markdown escaping. Review follow-up fixed invocation dedupe after field validation, restored record-stream ordering in `runsOf`, kept legacy Reset defaults working without `field.default`, and scoped settings commit/write queues per data directory.
+- Tests: **652 passing**.
 
 ## 1.30.0 — Full catalog audit, content-hash versioning, model matrix & dark-mode fixes
 
